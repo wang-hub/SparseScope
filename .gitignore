@@ -11,21 +11,11 @@ Thumbs.db
 .idea/
 .vscode/
 
-# LaTeX intermediates (paper/main.pdf is tracked)
-*.aux
-*.fdb_latexmk
-*.fls
-*.log
-*.out
-*.synctex.gz
-*.toc
-*.bbl
-*.blg
-
 # Generated outputs and artifacts
 results/
 logs/
 raw/
+*.log
 *.bin
 *.npy
 *.npz
@@ -34,6 +24,17 @@ raw/
 *.o
 *.a
 *.pyc
+
+# Root-level run outputs copied back by host wrappers
+p5_pfa_fair.json
+decode_reuse_*.json
+decode_sparse_*.json
+online_ttft_*.json
+b310_refit.json
+e5c_results.csv
+e3_cross.csv
+e3_trend.csv
+e3_trend.md
 
 # Local board connection config and scratch scripts
 .b310_board.json

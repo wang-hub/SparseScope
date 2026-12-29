@@ -1,6 +1,6 @@
 // P2.3 v1：块打分 + 阈值选块（Ascend C，310P / dav_m310）
 //
-// 语义与 12_P2.1_选型定稿.md §3-§4 一致：
+// 语义约定：
 //   lo/hi  = KV 块逐通道 min/max（块内 BLK 个 token 归约）
 //   qbar   = query 块逐通道均值
 //   s[j]   = sum_c max(qbar[c]*lo[j][c], qbar[c]*hi[j][c])   (fp32 累加)

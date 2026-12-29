@@ -1,6 +1,6 @@
 # Environment
 
-This document records the hardware and software environment used by the paper. The board hosts are referred to as A and B; they are two independent single-card machines with no interconnect, so absolute timings are never compared across hosts.
+This document records the hardware and software environment used for the reported measurements. The board hosts are referred to as A and B; they are two independent single-card machines with no interconnect, so absolute timings are never compared across hosts.
 
 ## 1. Ascend 310P (primary platform)
 
@@ -83,8 +83,8 @@ Ordered by impact:
 5. `QUE_MAX_EVENT = 8`. Event IDs in the kernel are assigned per pipe pair and must be closed before kernel exit.
 6. Installing two custom operators into the same custom OPP root overwrites the first. Build and test one operator per installation phase.
 7. The AICPU random operator is unreliable (`StatelessRandomNormalV2` raises an aicpu exception). All test tensors are generated on CPU and copied to the device.
-8. On layer 27 of Qwen2.5-7B, the vendor dense PFA output contains NaN from fp16 softmax overflow. The dense baseline for that layer uses our kernel with `cfg=1`; this is marked in the paper and reports.
-9. Do not build the `[L,L]` causal mask with `repeat_interleave`; it takes about 37 s at 16K. Use `expand + reshape` (about 20.9 ms), as in `scripts/p3_mask_cost.py`.
+8. On layer 27 of Qwen2.5-7B, the vendor dense PFA output contains NaN from fp16 softmax overflow. The dense baseline for that layer uses our kernel with `cfg=1`; this is recorded in the output reports.
+9. Do not build the `[L,L]` causal mask with `repeat_interleave`; it takes about 37 s at 16K. Use `expand + reshape` (about 20.9 ms), as in `scripts/speed/p3_mask_cost.py`.
 10. Custom OPP binaries are tied to the CANN minor version. Rebuild from `ascendc/` sources when the CANN version changes.
 
 ## 5. Memory and process preconditions
@@ -93,9 +93,9 @@ Ordered by impact:
 - Stop MindIE before tau calibration, end-to-end evaluation, and PFA comparisons. With 96 GB device memory, MindIE reserves about 79 GB by default, leaving roughly 11 GB free:
 
 ```bash
-bash scripts/mindie_stop.sh
+bash scripts/common/mindie_stop.sh
 # after the experiment
-bash scripts/mindie_start.sh
+bash scripts/common/mindie_start.sh
 ```
 
 - Run each long-context task in a separate process. Reusing one process across multiple long-context configurations on 310P can trigger driver resets. The P4/P5 drivers already follow this pattern, with a cooldown between arms.

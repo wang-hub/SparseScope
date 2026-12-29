@@ -63,7 +63,8 @@ def main():
 
         for cmd in cmds:
             print("=" * 16, "$", cmd, flush=True)
-            stdin, stdout, stderr = client.exec_command(cmd, timeout=300)
+            timeout = int(os.environ.get("B310_CMD_TIMEOUT", "300"))
+            stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
             channel = stdout.channel
             out = stdout.read().decode("utf-8", "replace")
             err = stderr.read().decode("utf-8", "replace")

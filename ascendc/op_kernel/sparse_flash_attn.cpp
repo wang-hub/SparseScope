@@ -1,6 +1,6 @@
 // P2.4 v2：块稀疏 FlashAttention（Ascend C，310P / dav_m200）
 //
-// 语义与 v1 完全一致（12_P2.1_选型定稿.md §7）：每个 AI Core 领取若干 (h,i) tile-row，
+// 语义与 v1 完全一致：每个 AI Core 领取若干 (h,i) tile-row，
 // 按 keep[h,i,:] 逐块索引 K/V，跳过未选块，在线 softmax，对角块施加块内因果掩码。
 //
 // v2 相对 v1 只改执行结构，不改数值路径：
