@@ -1,0 +1,32 @@
+% 【文件说明】第6节 相关工作（导语+可比性矩阵+四段）：导语以综述分类锚定本文位置；矩阵说明相邻系统所需基底与移植会改变的成本项；四段依次为固定模式与token级选择、块级动态选择、NPU与边缘系统、成本模型与可训练稀疏。
+\section{Related Work}
+\label{sec:related}
+
+Efficient attention is commonly organized into hardware-efficient, sparse, compact, and linear families~\cite{attsurvey}. Table~\ref{tab:comparability} lists the substrate adjacent systems require and the cost term a port changes.
+\begin{table}[t]
+\caption{Substrate required by adjacent systems and the cost term a port changes.}
+\label{tab:comparability}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}l>{\hsize=1.15\hsize\raggedright\arraybackslash}X>{\hsize=0.85\hsize\raggedright\arraybackslash}X@{}}
+\toprule
+Work & Substrate required (blocker here) & Cost term changed on our NPU \\
+\midrule
+ShadowNPU~\cite{shadownpu} & mobile SoC CPU/GPU peers (no peer unit) & selection cost \\
+DeltaLLM~\cite{deltallm} & FPGA datapath, delta keys & key traffic, compute \\
+TileSparse~\cite{tilesparse} & compute-bound decode & add query-head axis \\
+AB-Sparse~\cite{absparse} & variable blocks, GPU tiles & fixed block size \\
+NSA~\cite{nsa} & N:M blocks, retraining & accuracy vs.\ compute \\
+Ascend-SpMM~\cite{ascendspmm} & SpMM kernels & dense matmul only \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Fixed patterns and token-level selection.} Longformer~\cite{longformer} combines a sliding window with global tokens, BigBird~\cite{bigbird} adds random links, and StreamingLLM~\cite{streamingllm} keeps attention sinks plus a recent window. These data-independent patterns have known cost but cannot follow where the evidence sits. H2O~\cite{h2o} evicts, SnapKV~\cite{snapkv} compresses, Quest~\cite{quest} scores pages, and KIVI~\cite{kivi} quantizes the cache, whose token- or page-level indexing, compaction, and movement are costly here, whereas block in-place indexing avoids gather.
+
+\paragraph{Block-level dynamic selection.} MInference~\cite{minference} classifies heads into vertical, slash, and block-sparse patterns for GPU execution. InfLLM~\cite{infllm} scores blocks with representative tokens, MoBA~\cite{moba} uses block-mean pooling with a top-$k$ gate, and XAttention~\cite{xattention} sums antidiagonal scores. We port Quest, InfLLM, MoBA, and XAttention for selector comparison on dense $Q/K$, and measure end-to-end accuracy for Quest and InfLLM. Their proxies are cheap, but recall is insufficient, with Quest and InfLLM losing substantial first-token accuracy (\S\ref{sec:compare}). Two-stage separates screening from reranking, since no single proxy is both cheap and precise. AB-Sparse~\cite{absparse} tunes block size per head, incompatible with our fixed $16\times16$ tiles.
+
+\paragraph{NPU and edge systems.} ShadowNPU~\cite{shadownpu} offloads importance estimation to mobile SoC CPU and GPU peers, whereas our accelerator has no peer unit, so selection and movement are paid explicitly. DeltaLLM~\cite{deltallm} co-designs an FPGA datapath around delta-key reuse, whereas we treat the NPU as fixed. Dense on-device frameworks model no block-level sparsity~\cite{llamacpp,mnn,powerinfer}.
+
+\paragraph{Cost models and trainable sparsity.} TileSparse~\cite{tilesparse} models compute-bound decoding by arithmetic intensity, and Kinetics~\cite{kinetics} folds compute and memory costs into a scaling law. Both price a whole kernel or workload, whereas our model combines stage-wise accounting with a calibrated per-block compute model and predicts break-even density on a sparse-incapable NPU. NSA~\cite{nsa} and Ascend-SpMM~\cite{ascendspmm} target N:M hardware and SpMM, with Ascend-SpMM studying sparse matrix multiplication rather than block selection and skipping, and neither modeling whether sparse attention pays here.

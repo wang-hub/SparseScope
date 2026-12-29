@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# LaTeX intermediates (paper/main.pdf is tracked)
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+
+# Generated outputs and artifacts
+results/
+logs/
+raw/
+*.bin
+*.npy
+*.npz
+*.run
+*.so
+*.o
+*.a
+*.pyc
+
+# Local board connection config and scratch scripts
+.b310_board.json
+*.local.sh
+tmp/

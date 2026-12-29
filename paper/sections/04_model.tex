@@ -1,0 +1,144 @@
+% 【文件说明】第3节 成本模型：把稀疏注意力拆成score/select/move/compute四段并按执行单元计价，给出逐块关键路径、标定验证与可盈利边界。
+% \section{A Cost Model for Software Sparse Attention}
+\section{A Cost Model for Sparse Attention}
+\label{sec:model}
+
+% 【第1段｜建模思路与符号】按执行单元而非软件模块计价；给出符号定义。
+We account for the four logical stages of \S\ref{sec:pipeline} along the deployed execution path and price them by hardware execution unit, capturing the heterogeneous costs of an edge inference NPU.
+
+Let $L$ be the context length, $B$ the KV block size, $B_q{=}128$ the query block size, $s$ the global density over causal candidate blocks, $H_q$ and $H_{kv}$ the query and KV head counts, $d{=}128$ the head dimension, $n_{\mathrm{core}}{=}10$ the matrix cores, $n_{qblk}{=}\lceil L/B_q\rceil$, and $M{=}n_{qblk}H_q$ the number of per-layer decisions. All coefficients below are fitted from microbenchmarks (\S\ref{sec:calib}).
+
+% 【第2段｜score/select/move三段】打分受读带宽与launch下限约束；选择段每次决策检查n_blk个候选、一次批量下发，mask两项恒定而top-k更大，故运行时选mask；只有选中块搬运，字节随sL缩放，部署kernel原地索引不显式gather。
+\paragraph{Logical stage costs.}
+The \emph{score} stage reduces keys to a summary, bounded by key-read bandwidth and the launch floor.
+% We price the stages in order. The \emph{score} stage is a reduction over the KV cache, bounded by read bandwidth and the launch floor, and independent of $B$:
+\begin{equation}
+T_{\mathrm{score}}(L)=t_{\mathrm{launch}}+\frac{2LH_{kv}d}{BW_{\mathrm{score}}},
+\label{eq:score}
+\end{equation}
+where $t_{\mathrm{launch}}\!\approx\!76\,\mu$s and $BW_{\mathrm{score}}$ is the sustained key-read bandwidth. The factor $2$ is the fp16 byte width, so the second term lower-bounds one read of $K$. Stage~1 query reads and centroids are charged in the measured selector $\Tsel$ (Eq.~\eqref{eq:deployed}). The \emph{select} stage issues one batched launch per layer. It evaluates each of the $M$ decisions over $n_{blk}{=}\lceil L/B\rceil$ candidates.
+\begin{equation}
+T_{\mathrm{select}}(L,B)=c_{\mathrm{sel}}+M\lceil L/B\rceil k_{\mathrm{sel}}.
+\label{eq:select}
+\end{equation}
+Here $c_{\mathrm{sel}}$ is the cost of the batched launch and $k_{\mathrm{sel}}$ the per-candidate cost. Over the measured range ($M\!\le\!512$, $n_{blk}\!\le\!1024$), masking costs 55--62\,$\mu$s independent of $M$ and $n_{blk}$, so \eqref{eq:select} reduces to $c_{\mathrm{mask}}{=}58\,\mu$s per layer, while top-$k$ grows in both terms ($c_{\mathrm{topk}}{=}150.8\,\mu$s, $k_{\mathrm{topk}}{=}0.25$\,ns). We therefore mask rather than sort. In an explicit gather route, only selected blocks move, so moved tokens scale with $sL$. Moving both $K$ and $V$ in fp16 gives
+\begin{equation}
+T_{\mathrm{move}}(L,s)=g_0+\frac{4sLH_{kv}d}{BW_{\mathrm{gather}}}.
+\label{eq:move}
+\end{equation}
+where $g_0$ is the gather launch cost and $BW_{\mathrm{gather}}$ the sustained gather bandwidth. The deployed kernel indexes blocks in place, folds transfer into $b_{blk}$, and does not pay this term separately. Equation~\eqref{eq:move} quantifies only what explicit gather would add.
+
+% 【第3段｜compute两形式】fused按FLOPs缩放；部署的逐块式按tile与因果块数计价，与项目逐块 kernel 的 n_qblk(n_qblk+1)/2 一致；B=128最优。
+The \emph{compute} stage has two forms. A fused gather-and-vendor path is a reference-only upper bound. It scales with FLOPs as
+\begin{equation}
+T^{\mathrm{fused}}_{\mathrm{compute}}=f\Big(c_hH_q+\frac{4L(sL)H_qd}{10^9\Pi}\Big),\quad f=f_{\mathrm{causal}}f_{\mathrm{kernel}},
+\label{eq:fused}
+\end{equation}
+where $c_h{=}0.0725\,$ms/head and $\Pi{=}8.49\,$TFLOPS are calibrated at 16K, $f_{\mathrm{causal}}{=}0.5$ is the causal-triangle factor, and $f_{\mathrm{kernel}}{\approx}0.955$ is the measured kernel-efficiency ratio ($f{\approx}0.477$). The fused form is excluded from Eq.~\eqref{eq:blk} and Eq.~\eqref{eq:deployed}. The deployed block-wise kernel instead scales with query tiles and selected KV blocks as
+\begin{equation}
+T^{\mathrm{blk}}_{\mathrm{compute}}=a\frac{H_qn_{qblk}}{n_{\mathrm{core}}}
++b_{blk}\frac{H_qn_{qblk}}{n_{\mathrm{core}}}\,\frac{n_{qblk}+1}{2}\,s,
+\label{eq:blk}
+\end{equation}
+where $a$ is the per-query-tile fixed cost, $b_{blk}$ the per-selected-block cost, and $(n_{qblk}+1)/2$ the average number of causal KV blocks per query tile ($B{=}B_q{=}128$).
+Unlike the fused form, it depends on block count. Smaller blocks increase the selected-block count while per-block cost falls only partially, so $B{=}128$ is the best of the evaluated block sizes (\S\ref{sec:ablation}).
+
+% 【第4段｜部署记账】四段逻辑相加会重复计费，deployed口径每项只计一次；表1给出映射；四段分解只用于归因。
+\paragraph{Deployed accounting.}
+Summing the four stages double-counts work. $b_{blk}$ already contains DMA prefetch, layout conversions, and synchronization of a selected block, and $a$ contains accumulator initialization and epilogue of a query tile, so adding \eqref{eq:move} or the KV read of \eqref{eq:score} charges movement twice. All end-to-end numbers use deployed accounting, which combines selection and kernel terms as
+\begin{equation}
+\begin{aligned}
+\Tdep(s)&=\Tsel+\Tker(s),\\
+\Tker(s)&=\frac{H_qn_{qblk}}{n_{\mathrm{core}}}
+\left(a+b_{blk}\frac{n_{qblk}+1}{2}s\right),
+\end{aligned}
+\label{eq:deployed}
+\end{equation}
+where $\Tsel$ is measured selection cost in the same accounting arm as $\Tker$. The component arm adds an isolated kernel time to a standalone selector time, while the online arm measures all selection stages and the kernel serially in one forward. The two arms differ in kernel build, timing path, and realized density, so component times cannot be mixed across arms, although the totals agree within 0.1\% (\S\ref{sec:prefill-exp}). $\Tsel$ includes the score-stage cost of Eq.~\eqref{eq:score} and the mask term of Eq.~\eqref{eq:select}. Table~\ref{tab:mapping} makes the mapping explicit.
+% 【表1｜逻辑到部署记账映射】四段逻辑项各自被吸收到deployed口径的哪一项，避免读者认为模型是事后凑系数。
+\begin{table}[t]
+\caption{Mapping logical \eqref{eq:score}--\eqref{eq:fused} to deployed \eqref{eq:deployed}.}
+\label{tab:mapping}
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}>{\centering\arraybackslash}p{1.2cm}>{\centering\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Term & Absorbed into & Justification \\
+\midrule
+score & $\Tsel$ & inside the selection pass, no separate sweep \\
+select & $\Tsel$ & measured selector plus candidate construction \\
+move & $b_{blk}$ & block DMA and layout conversion on the per-block path \\
+compute & $a+b_{blk}$ & block arithmetic term \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% 【小节3.1｜逐块关键路径】逐块kernel内部是一条串行依赖链：预取DMA与矩阵单元取max，再加链式路径与同步；16K实测纯128^3 fp16矩阵乘约1us，而一个选中块要37.1us，差额来自六次向量遍历、两次布局转换、一次行广播及其串行同步。
+\subsection{Characterizing the Per-Block Critical Path}
+Because $b_{blk}$ dominates deployed cost, it prices a serial dependency chain inside each selected block as
+\begin{equation}
+T_{\mathrm{block}}=\max\big(T_{\mathrm{DMA}}^{\mathrm{prefetch}},T_{\mathrm{matrix}}\big)+T_{\mathrm{chain}}+T_{\mathrm{sync}},
+\label{eq:block}
+\end{equation}
+where the first term prefetches one block's $K$ and $V$, $T_{\mathrm{matrix}}$ is non-overlapped $QK$ cube time, $T_{\mathrm{chain}}$ is the serial path from score output through softmax, cast, layout conversion, buffer movement, and $PV$ multiply, and $T_{\mathrm{sync}}$ is inter-stage synchronization. 
+A pure $128^3$ fp16 multiply costs about 1\,$\mu$s, whereas a selected block costs 37.1\,$\mu$s on one core (Figure~\ref{fig:keypath}). 
+Thus about 97\% of block cost is non-arithmetic, making movement and synchronization, not matrix throughput, the dominant targets. The segment widths in Figure~\ref{fig:keypath} are operation-count estimates scaled to this fitted cost rather than hardware trace counters.
+
+% 【小节3.2｜标定与验证】系数由微基准拟合；独立微基准验证块数主导；留一层交叉验证与dense端点检验；跨设备结果见实验章。
+\subsection{Calibration and Validation}
+\label{sec:calib}
+At 16K, effective per-query-tile and per-block coefficients are $a{=}35.6\,\mu$s and $b_{blk}{=}37.1\,\mu$s. $b_{blk}$ exceeds the marginal slope below because it also absorbs inter-core imbalance and tail query blocks. Selection microbenchmarks give $c_{\mathrm{mask}}{=}58\,\mu$s and the top-$k$ coefficients above.
+% The effective coefficient exceeds the fitted marginal slope because it also absorbs inter-core imbalance and tail query blocks; the model's unit predictions use the former, while the microbenchmark validates the block-count dependence, not the absolute value.
+
+A separate microbenchmark varies tile and block counts over 35 points at five lengths from 2K to 32K. The block-count slope stays between 33.4 and 34.9\,$\mu$s with $R^2>0.9994$ (Figure~\ref{fig:microbench}), so selected-block count dominates variable cost.
+Figure~\ref{fig:anchors} evaluates the 16K model on 21 leave-one-layer-out points (seven layers, three densities), predicting each from the other six with the dense endpoint excluded. Density points stay within 3.2\% of the diagonal and the dense endpoint within 7.4\%, while Figure~\ref{fig:leaveout} reports 7.9\% MAPE for the dominant block-compute term (6.7\% in-sample, max 14.9\%). These results isolate layer effects at fixed 16K. Table~\ref{tab:lenval} gives a cross-length check at 8K and 32K on the first board, and \S\ref{sec:crossmodel} refits two hardware-dependent terms for a second sparse-incapable NPU.
+
+% 【图5｜模型标定验证三联图】独立块数微基准、16K锚点预测、分阶段留出误差。
+\begin{figure*}[t]
+\centering
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\resizebox{\linewidth}{!}{\input{figures/fig_microbench}}
+\caption{Block-count microbenchmark.}
+\label{fig:microbench}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\resizebox{\linewidth}{!}{\input{figures/fig_anchors}}
+\caption{Predicted vs.\ measured at 16K.}
+\label{fig:anchors}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}
+\centering
+\resizebox{\linewidth}{!}{\input{figures/fig_leaveout}}
+\caption{Leave-out error, bars and max points.}
+\label{fig:leaveout}
+\end{subfigure}
+\caption{Calibration and validation of the sparse-attention cost model.}
+\end{figure*}
+
+% 【小节3.3｜可盈利边界】令Tdep=Tden解出两个口径的盈亏平衡密度；三句观察；系数扰动与弹性。
+\subsection{The Profitability Boundary}
+\label{sec:boundary}
+
+A density $s$ is \emph{speed-feasible} when $\Tdep(s)<\Tden$ and \emph{quality-feasible} when its measured gaps across the workload's metrics meet the requirement. We obtain the break-even density $s^*$ by equating deployed sparse cost with dense per-layer time. At 16K, $\Tker(s)=12.76+857.81s$\,ms/layer and $\Tden{=}522.3$\,ms/layer.
+\begin{equation}
+\begin{aligned}
+s^*_{\mathrm{micro}}&=\frac{522.3-30.8-12.76}{857.81}\approx0.558,\\
+s^*_{\mathrm{online}}&=\frac{522.3-38.0-12.76}{857.81}\approx0.550,
+\end{aligned}
+\label{eq:breakeven}
+\end{equation}
+The component arm uses isolated kernel and standalone selection (30.8\,ms/layer). The online arm uses full online selection (38.0\,ms/layer), including candidate construction. We report $\approx0.55$ for the deployed path, solved from the cost equation rather than measured at the crossing. Kernel-only crosses dense at $s\approx0.59$, and online selection moves the crossing to 0.550 (Figure~\ref{fig:boundary}).
+For 16K single-needle retrieval, the speed-first profile ($2\times$ speedup, $-2$\,pp token accuracy) admits only $s{=}0.204$--$0.224$, well below break-even. Accuracy sets both edges within the speed-feasible region, since $s{=}0.243$ falls to $-3.4$\,pp and the $2\times$ boundary lies at $s{\approx}0.28$. Higher densities recover to within $-2$\,pp (0.303--0.505), so the quality boundary depends on the profile, and the near-zero profile lies at 0.40--0.55, where speed approaches break-even (\S\ref{sec:deployable}).
+
+As a sensitivity check, we hold dense and selection costs fixed at 522.3 and 38.0\,ms/layer and scale both terms of the fitted kernel cost ($12.76+857.81s$) by $\pm12.1\%$, the held-out kernel-latency MAPE (\S\ref{sec:residual}). Solving \eqref{eq:breakeven} gives $s^*\in[0.489,0.627]$. The largest single held-out error ($\pm17.1\%$, Table~\ref{tab:lenval}) gives $[0.467,0.666]$. Both ranges stay above the speed-first upper edge (0.224), so speed remains non-binding for that profile. These ranges are deterministic sensitivity bounds. Their upper end overlaps the 0.55 edge of the near-zero band.
+
+% 【图6｜收益边界】16K下kernel曲线与dense的交点（s≈0.60）、在线选择后的交点（0.55）、以及精度受限的实际工作点（0.20）；标记点为实测kernel（圆）与deployed（方）成本。
+\begin{figure}[t]
+\centering
+\input{figures/fig_boundary}
+\caption{The profitability boundary at 16K.}
+\label{fig:boundary}
+\end{figure}

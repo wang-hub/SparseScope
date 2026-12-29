@@ -1,0 +1,82 @@
+% Figure 4: system overview (full width)
+\begin{tikzpicture}[
+  font=\footnotesize, >=Latex,
+  blk/.style={draw, rounded corners=2pt, align=center, inner sep=2.2pt, line width=0.5pt},
+  comp/.style={blk, fill=cBlue!7, draw=cBlue!55},
+  data/.style={blk, fill=cGrayL!45, draw=black!40},
+  opt/.style={blk, fill=cGreen!9, draw=cGreen!55},
+  flow/.style={->, line width=0.7pt, draw=black!65},
+  dflow/.style={->, dashed, line width=0.6pt, draw=cGreen!45!black},
+]
+% ================= cost-model band =================
+\node[blk, fill=cOrange!10, draw=cOrange!55, minimum width=15.7cm, minimum height=0.72cm]
+  (model) at (8.15,6.90)
+  {\small\textbf{Four-stage cost model}\quad score $\rightarrow$ select $\rightarrow$ move $\rightarrow$ compute
+   \quad$\mid$\quad predicts the speed-feasible boundary; accuracy is measured};
+
+% ================= prefill pipeline =================
+\node[data, text width=1.20cm, minimum height=1.45cm] (in) at (1.00,4.90)
+  {\textbf{$Q,K,V$}\\[-1pt]{\scriptsize $L{\times}H{\times}128$}\\[-1pt]{\scriptsize fp16}};
+
+\node[comp, text width=4.2cm, minimum height=2.45cm] (sel) at (4.20,4.90) {};
+\node[font=\footnotesize\bfseries] at (4.20,5.92) {Two-stage selector};
+\node[blk, fill=white, draw=cBlue!40, text width=3.8cm, minimum height=0.82cm]
+  at (4.20,5.26) {\scriptsize \textbf{Stage 1}: $k$-segment screen, $2\times$ candidates\\[-1pt]
+    {\scriptsize 11.0\,ms/layer}};
+\node[blk, fill=white, draw=cBlue!40, text width=3.8cm, minimum height=0.82cm]
+  at (4.20,4.26) {\scriptsize \textbf{Stage 2}: exact rerank $\to$ top-$k$\\[-1pt]
+    {\scriptsize 19.8\,ms/layer}};
+
+\node[data, text width=1.55cm, minimum height=1.55cm] (tab) at (7.80,4.90) {};
+\node[font=\footnotesize\bfseries] at (7.80,5.52) {block table};
+\node[font=\scriptsize] at (7.80,5.24) {\texttt{bool}$[h,q,b]$};
+% mini block-table glyph
+\begin{scope}[shift={(7.24,4.36)}]
+  \foreach \i in {0,...,5}{
+    \foreach \j in {0,...,2}{
+      \fill[black!12] (\i*0.185,\j*0.15) rectangle (\i*0.185+0.155,\j*0.15+0.12);
+    }}
+  \foreach \i/\j in {0/0,1/2,2/1,3/0,4/2,5/1}{
+    \fill[cBlue] (\i*0.185,\j*0.15) rectangle (\i*0.185+0.155,\j*0.15+0.12);
+  }
+\end{scope}
+
+\node[comp, text width=3.9cm, minimum height=2.45cm, align=center] (ker) at (11.80,4.90)
+  {\textbf{Block-skip FA kernel}\\[3pt]
+   {\scriptsize NZ $16{\times}16{\times}16$, no gather\\
+    K/V double buffer, $Q$ in L0A\\
+    one launch/layer, skips masked blocks}\\[4pt]
+   {\scriptsize\textcolor{cBlue!70!black}{\textbf{174.1\,ms/layer}}}};
+
+\node[data, text width=1.20cm, minimum height=1.45cm] (out) at (15.20,4.90)
+  {\textbf{$O$}\\[-1pt]{\scriptsize $L{\times}H{\times}128$}\\[-1pt]{\scriptsize fp16}};
+
+\draw[flow] (in.east) -- (sel.west);
+\draw[flow] (sel.east) -- (tab.west);
+\draw[flow] (tab.east) -- (ker.west);
+\draw[flow] (ker.east) -- (out.west);
+
+% cost model feeds both decisions
+\draw[dflow, draw=cOrange!70!black] (model.south -| sel.north) -- (sel.north);
+\draw[dflow, draw=cOrange!70!black] (model.south -| ker.north) -- (ker.north);
+
+% ================= satellites =================
+\node[opt, text width=4.2cm, minimum height=1.0cm] (ph) at (4.20,2.76)
+  {\textbf{Per-head budget}\\[-1pt]{\scriptsize variance-weighted knapsack,\\[-1pt] $+2.1$\,pp, no cost}};
+\node[opt, text width=3.9cm, minimum height=1.0cm] (dec) at (11.80,2.76)
+  {\textbf{Decode reuse}\\[-1pt]{\scriptsize static table + 2-block window;\\[-1pt]
+   {\scriptsize $T_{\mathrm{compress}}{=}2.71$\,s}}};
+\draw[dflow] (ph.north) -- (sel.south);
+\draw[dflow] (dec.north) -- (ker.south);
+
+% ================= cost strip =================
+\fill[cOrange!55] (0.30,1.21) rectangle (2.66,1.71);
+\fill[cBlue!75]   (2.66,1.21) rectangle (16.00,1.71);
+\draw[black!45, line width=0.4pt] (0.30,1.21) rectangle (16.00,1.71);
+\node[font=\scriptsize, align=center, text=black!85] at (1.48,1.46)
+  {selection\\[-1pt]{\scriptsize 30.8\,ms (15\%)}};
+\node[font=\normalsize, text=white] at (9.30,1.46)
+  {block-skip kernel 174.1\,ms/layer (85\%)};
+\node[font=\normalsize, text=black!65, anchor=south east] at (16.00,1.76)
+  {16K deployed: 204.9\,ms/layer};
+\end{tikzpicture}

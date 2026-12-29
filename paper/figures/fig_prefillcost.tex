@@ -1,0 +1,44 @@
+% Figure: per-layer prefill cost at density 0.20 (single column)
+\begin{tikzpicture}
+\begin{axis}[
+  width=7.2cm, height=3.0cm,
+  xmin=-0.55, xmax=2.55, ymin=0, ymax=2800,
+  xtick={0,1,2}, xticklabels={8K,16K,32K},
+  xlabel={context length}, ylabel={ms/layer},
+  label style={font=\normalsize}, tick label style={font=\normalsize},
+  axis lines=left, axis line style={draw=black!55, line width=0.4pt},
+  tick style={draw=black!45, line width=0.4pt},
+  ymajorgrids, grid style={black!6},
+  legend columns=3,
+  legend style={font=\normalsize, draw=none, fill=none,
+    text opacity=1, at={(0.5,1.02)}, anchor=south,
+    inner sep=1pt, column sep=6pt},
+  legend cell align=left,
+]
+% dense bars
+\fill[cGrayL] (axis cs:-0.20,0) rectangle (axis cs:-0.03,131.0);
+\fill[cGrayL] (axis cs:0.80,0)  rectangle (axis cs:0.97,522.3);
+\fill[cGrayL] (axis cs:1.80,0)  rectangle (axis cs:1.97,2123.4);
+% sparse stacked bars
+\fill[cBlue] (axis cs:0.03,0) rectangle (axis cs:0.20,46.48);
+\fill[cRed]  (axis cs:0.03,46.48) rectangle (axis cs:0.20,54.41);
+\fill[cBlue] (axis cs:1.03,0) rectangle (axis cs:1.20,174.08);
+\fill[cRed]  (axis cs:1.03,174.08) rectangle (axis cs:1.20,204.84);
+\fill[cBlue] (axis cs:2.03,0) rectangle (axis cs:2.20,653.87);
+\fill[cRed]  (axis cs:2.03,653.87) rectangle (axis cs:2.20,750.04);
+% dense labels
+\node[font=\normalsize, anchor=south] at (axis cs:-0.215,140) {131};
+\node[font=\normalsize, anchor=south] at (axis cs:0.785,540) {522};
+\node[font=\normalsize, anchor=south] at (axis cs:1.885,2170) {2123};
+% sparse labels
+\node[font=\normalsize, anchor=south, align=center] at (axis cs:0.23,62) {54\\[-1.5pt](2.41$\times$)};
+\node[font=\normalsize, anchor=south, align=center] at (axis cs:1.23,212) {205\\[-1.5pt](2.55$\times$)};
+\node[font=\normalsize, anchor=south, align=center] at (axis cs:2.13,758) {750\\[-1.5pt](2.83$\times$)};
+\addlegendimage{area legend, fill=cBlue, draw=none}
+\addlegendentry{kernel}
+\addlegendimage{area legend, fill=cRed, draw=none}
+\addlegendentry{selection}
+\addlegendimage{area legend, fill=cGrayL, draw=none}
+\addlegendentry{dense PFA}
+\end{axis}
+\end{tikzpicture}

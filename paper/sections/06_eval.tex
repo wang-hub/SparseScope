@@ -1,0 +1,359 @@
+% 【文件说明】第5节 实验：实验设置、prefill性能与精度、长度与任务结构、跨模型迁移、decode、选择器对比、消融，以及成本模型的残差分析。
+\vspace{-0.2cm}
+
+\section{Evaluation}
+\label{sec:eval}
+
+% 【小节5.1｜实验设置】按平台与软件、模型、baseline、负载与数据、指标与判据、测量协议六类组织。
+\subsection{Experimental Setup}
+% 【平台与软件】Orange Pi AI Station + 单张Ascend 310P1；CANN 8.5.0 + torch_npu 2.1.0.post18；Ascend C自定义算子；MindIE 2.3.0共享部署；第二块310B用于可移植性、数值与独立再拟合。
+\paragraph{Platform.} Measurements use an Orange Pi AI Station with Ascend 310P1 NPU, which provides ten AI cores, 96\,GB of LPDDR4X at 204.8\,GB/s, and 176\,TOPS INT8 or 88\,TFLOPS FP16. 
+The stack is CANN~8.5.0~\cite{cann} with torch\_npu~2.1.0.post18~\cite{torchnpu}. Custom operators are written in Ascend~C, and shared deployment uses MindIE~2.3.0~\cite{mindie} (about 79\,GB reserved). A second Ascend 310B board is used for kernel-portability and cost-model refit experiments.
+%  (\S\ref{sec:crossmodel}).
+
+% 【模型】主模型Qwen2.5-7B；另验证14B与Llama-8B；均INT8部署。
+% 【baseline】速度对稠密PFA；精度对稠密attention；选择器对Quest/InfLLM/MoBA与两种数据无关策略。
+\paragraph{Models and baselines.} Our primary model is Qwen2.5-7B-Instruct~\cite{qwen25} (28 layers, 28 query and 4 KV heads, head dimension 128). We also evaluate Qwen2.5-14B (48 layers, 40/8 heads) and DeepSeek-R1-Distill-Llama-8B~\cite{deepseekr1} (32 layers, 32/8 heads, Llama-3 RoPE~\cite{rope,llama3}). Latency is compared against the vendor dense Prompt Flash Attention (PFA) operator~\cite{cannpfa} and quality against dense attention. Selector comparisons use Quest~\cite{quest}, InfLLM~\cite{infllm}, MoBA~\cite{moba}, and XAttention~\cite{xattention}, two data-independent baselines (static and random), an attention-mass oracle, a causal sliding window, and sink-plus-diagonal selection.
+
+% 【负载与数据】NIAH 3类型×6深度；36任务（2 seed）用于跨任务与14B，144任务（8嵌套seed）用于7B扫描；14B另加RULER/LongBench v2/PG-19；速度8K/16K/32K、精度到32K/64K；默认16K、batch 1、密度0.20；六档名义密度0.16-0.26。
+\paragraph{Workloads.} Evaluation uses NIAH~\cite{niah} (three needle types, six depths), RULER~\cite{ruler} (160 tasks), a 23-item LongBench~v2 subset~\cite{longbenchv2} ($\le$16K, four-way likelihood), and PG-19 perplexity~\cite{pg19} over ten windows. The 7B density sweep contains 144 tasks over eight nested seeds, while a 36-task subset (three types $\times$ six depths $\times$ two seeds) is used for cross-task and 14B extensions. The 7B sweep in Table~\ref{tab:sweep7b} covers RULER, LongBench v2, and PG-19, and 14B uses the 36 NIAH tasks plus the same families. Speed is measured at 8K/16K/32K and accuracy extends to 32K/64K. Unless stated otherwise, runs use 16K, batch~1, and nominal density 0.20.
+
+% 【指标】三个口径：teacher-forcing下的token准确率（非生成式EM）、首token命中率、Δlp；参考线−2pp；密度一律用实测全局密度（阈值标定最多偏移37%）。
+\paragraph{Metrics.} We report teacher-forced token accuracy ($\Delta tok$), the fraction of answer tokens whose argmax matches the target. We also report first-token accuracy ($\Delta top1$), whether the first answer token is correct, and the mean answer log-probability difference ($\Delta lp$), the per-token average log-probability of correct answer tokens under sparse minus dense attention. All gaps are sparse minus dense. Decode uses per-step latency with attention-mass coverage as a quality proxy (\S\ref{sec:decode-eval}). Paired 95\% percentile bootstrap intervals are computed over tasks, with seed-clustered one-sided lower bounds for potential loss. All reported densities are realized, since calibration can deviate from nominal targets by up to 37\% at low density.
+
+% 【测量协议】TTFT in-model实测；每个长上下文任务独立进程；重跑±0.4%、精度逐位一致；任务子集嵌套；prefill成本只依赖(模型,长度)故速度可迁移而精度需逐任务扩测。
+\paragraph{Protocol.} Timings use 10 warm-up passes and the median of five repeated runs. TTFT measures dense PFA and the sparse path in-model on the same 16K input with identical shapes and causal mask. In the online arm, Stage~1, candidate construction, Stage~2, and the block-skip kernel run serially in one forward, with each custom operator loaded from its own install root. Each long-context task runs in a separate process to avoid driver resets. Reruns vary by at most 0.4\% in timing with bit-exact accuracy.
+
+% 【小节5.2｜prefill性能】16K下deployed稀疏路径204.9ms/层对dense PFA 522.3ms/层取得2.55x；加速比随长度增长（8K 2.41x→32K 2.78x）；端到端TTFT 26.13s→17.10s（1.53x）；三因子分解说明kernel必要但不充分。
+
+\subsection{Prefill Performance}
+\label{sec:prefill-exp}
+% 【图8｜prefill成本】per-layer cost at three lengths.
+\begin{figure}[t]
+\centering
+\input{figures/fig_prefillcost}
+\caption{Per-layer prefill cost at nominal density 0.20.}
+\label{fig:prefillcost}
+\end{figure}
+
+% 【第1段｜图8解读】三个长度三个密度的每层注意力成本与加速比，以及加速比随长度增长的原因与stage2的代价。
+\paragraph{Attention-level performance.}
+Figure~\ref{fig:prefillcost} reports per-layer prefill latency at three lengths. At 16K, the component arm adds isolated kernel and standalone selection, 204.9\,ms/layer (174.1 plus 30.8\,ms) against 522.3\,ms for dense PFA, 2.55$\times$ at realized density 0.186. The online arm at $s{=}0.204$ measures 204.7\,ms (166.7 kernel plus 38.0 full selection, including candidate construction), within 0.1\%. The two arms differ in kernel build, timing path, and realized density, so only their totals are comparable. Combining the standalone kernel density grid with the 38.0\,ms online selector gives 203.6\,ms/layer (2.57$\times$) at $s{=}0.204$, which is the speed column of Table~\ref{tab:sweep7b} and Figure~\ref{fig:joint}, while we quote the in-model 204.7\,ms and 2.55$\times$ throughout. The kernel-only model predicts 172.5\,ms (0.9\% below 174.1\,ms), and with the 30.8\,ms selector 203.3\,ms, within 1\% of 204.9\,ms (Figure~\ref{fig:anchors}). Across lengths, speedup grows from 2.41$\times$ at 8K to 2.83$\times$ at 32K, as dense attention scales quadratically while Stage~1 screening grows by 8.7$\times$. Stage~1 alone achieves 2.60/2.82/3.09$\times$, with Stage~2 accounting for 7--11\%.
+
+% 【第2段｜端到端TTFT与三因子分解】替换注意力算子把16K TTFT从26.13s降到17.10s（1.53x），kernel-only为16.19s（1.61x）；56%占比与2.3x上限见2.3节；2.55x精确分解为kernel差距0.650×算法增益4.62×选择折扣0.850；两种选择口径细分各得2.55x。
+\paragraph{End-to-end Performance and Cost Decomposition.} Replacing dense attention reduces 16K TTFT from 26.13\,s to 17.10\,s ($1.53\times$), with online selection included. Attention accounts for 14.63\,s, or 56.0\% of dense TTFT (Figure~\ref{fig:motivation}). An offline precomputed block table gives 16.19\,s ($1.61\times$) but excludes selection, so $1.53\times$ is the deployed result. The attention-level speedup decomposes as
+\begin{equation}
+\frac{T^{\mathrm{dense}}_{\mathrm{PFA}}}{\Tdep}
+=\underbrace{0.650}_{\text{ker gap}}\times\!
+\underbrace{4.62}_{\text{alg gain}}\times\!
+\underbrace{0.850}_{\text{sel discount}}
+=2.55\times.
+\label{eq:threefactor}
+\end{equation}
+The three factors are $522.3/804.1$, $804.1/174.1$, and $174.1/204.9$, where 804.1\,ms/layer is our dense kernel path. The factors compare vendor PFA with our dense kernel, give the realized block-skip gain, and capture the selection discount. Removing the remaining kernel gap would raise speedup to 3.92$\times$ but not remove selection overhead.
+
+\subsection{Prefill Quality}
+\label{sec:prefill-accuracy}
+% 【小节5.3｜prefill精度】工作点精度（表2）→六档扫描与方差主导的区间（图11）→损失落点：可解任务、stage2预算与深层（图12）→跨任务边界（图14a）；可行密度见5.4。
+% 【图9｜六档精度扫描】7B/14B点估计与单侧下界。
+\begin{figure}[t]
+\centering
+\input{figures/fig_accgap}
+\caption{NIAH accuracy gaps across six realized densities.}
+\label{fig:accgap}
+\end{figure}
+
+% \paragraph{Operating Point.}
+\paragraph{Operating Point.}
+At realized density 0.204 (nominal 0.20), mean answer log-probability decreases by 0.111 nats and token accuracy drops 1.74\,pp, while first-token accuracy increases 2.1 points. The paired 95\% confidence interval for the log-probability gap is $[-0.267, +0.049]$, spanning zero, and the seed-clustered one-sided lower bound is $-0.308$. Thus we cannot establish non-inferiority at this point.
+
+% 【表2｜144题14档全指标】与表3a同口径，题量更大；低密度 Δtok 的 CI 全在零下。
+\begin{table}[t]
+\caption{Three accuracy metrics over the density sweep (NIAH, 16K, 7B, 144 tasks per density).}
+\label{tab:sweep144}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{1.75pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}cccccc@{}}
+\toprule
+% Density & $\Delta$top1 & 95\% CI & $\Delta$tok & $\Delta$lp & 95\% CI \\
+%  & (pp) & (pp) & (pp) & (nats) & (nats) \\
+\multirow{2}{*}{\textbf{Density}} & \textbf{$\Delta$top1} & \textbf{95\% CI} & \textbf{$\Delta$tok} & \textbf{$\Delta$lp} & \textbf{95\% CI} \\
+ & \textbf{(pp)} & \textbf{(pp)} & \textbf{(pp)} & \textbf{(nats)} & \textbf{(nats)} \\
+\midrule
+0.068 & $-7.6$ & $[-17.4,+2.1]$ & $-9.3$ & $-0.696$ & $[-0.952,-0.450]$ \\
+0.109 & $+0.0$ & $[-8.3,+8.3]$ & $-4.8$ & $-0.210$ & $[-0.385,-0.030]$ \\
+0.156 & $+2.1$ & $[-6.2,+10.4]$ & $-2.7$ & $-0.113$ & $[-0.304,+0.075]$ \\
+0.165 & $+4.2$ & $[-4.2,+12.5]$ & $-2.5$ & $-0.066$ & $[-0.225,+0.101]$ \\
+0.185 & $+4.9$ & $[-2.8,+12.5]$ & $-2.4$ & $-0.080$ & $[-0.238,+0.082]$ \\
+0.204 & $+2.1$ & $[-6.2,+10.4]$ & $-1.7$ & $-0.111$ & $[-0.267,+0.049]$ \\
+0.224 & $+5.6$ & $[-2.1,+13.2]$ & $-1.8$ & $-0.100$ & $[-0.269,+0.063]$ \\
+0.243 & $+3.5$ & $[-4.2,+11.1]$ & $-3.4$ & $-0.152$ & $[-0.312,+0.009]$ \\
+0.263 & $+5.6$ & $[-2.1,+13.2]$ & $-2.6$ & $-0.115$ & $[-0.256,+0.029]$ \\
+0.303 & $+2.8$ & $[-4.2,+9.7]$ & $-1.7$ & $-0.090$ & $[-0.214,+0.038]$ \\
+0.352 & $+4.9$ & $[-2.1,+11.8]$ & $-1.2$ & $-0.037$ & $[-0.149,+0.077]$ \\
+0.401 & $+0.0$ & $[-6.2,+6.2]$ & $-0.3$ & $-0.069$ & $[-0.168,+0.027]$ \\
+0.452 & $+0.7$ & $[-5.6,+6.9]$ & $-0.3$ & $-0.036$ & $[-0.110,+0.041]$ \\
+0.505 & $+0.7$ & $[-5.6,+6.9]$ & $-0.2$ & $-0.014$ & $[-0.083,+0.056]$ \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+% 【表3｜分任务子集的损失】全任务与dense可解两个子集的Δlp、聚类区间与Δtok；脚注给出六档扫描的条件损失范围。
+\begin{table}[t]
+\caption{Accuracy loss by task subset (NIAH, 16K, 7B, density 0.204).}
+\label{tab:subsets}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}ccccc@{}}
+\toprule
+\textbf{Subset} & \textbf{$n$} & \textbf{$\Delta$lp} & \textbf{95\% CI} & \textbf{$\Delta$tok (pp)} \\
+\midrule
+all tasks & 144 & $-0.111$ & $[-0.27,+0.05]$ & $-1.74$ \\
+dense $\ge0.50$ & 43 & $-0.603$ & $[-0.88,-0.33]$ & $-9.13$ \\
+dense $\ge0.85$ & 11 & $-0.765$ & $[-1.36,-0.20]$ & $-17.0$ \\
+\bottomrule
+\end{tabular*}
+
+% \par\vspace{2pt}
+% {\scriptsize CIs are paired 95\% intervals over tasks. Across the six densities, the dense $\ge0.50$ subset (43 of 144 tasks) stays between $-0.49$ and $-0.60$ nats and $-9.1$ to $-12.2$\,pp, while the all-task mean stays between $-0.07$ and $-0.15$.}
+\end{table}
+
+% 【图10｜精度差距归因】说明见正文。
+\begin{figure*}[t]
+\centering
+\input{figures/fig_attrib}
+\caption{Attribution of attention-quality degradation under block sparsity.}
+\label{fig:attrib}
+\end{figure*}
+
+\paragraph{Density Sweep.}
+Figure~\ref{fig:accgap} plots point estimates and one-sided bounds of both models over six densities, and Table~\ref{tab:sweep144} gives the full metric set at fourteen densities for 7B. Neither shows a consistent monotonic relationship between density and aggregate quality. For 7B, the log-probability gap ranges from $-0.066$ to $-0.152$ nats between 0.165 and 0.263, with confidence intervals wider than adjacent-density differences. Task-level results vary as well. Word-needle accuracy stays below 0.15 from 0.185 to 0.243, while number-needle accuracy swings between 0.14 and 0.86.
+
+\paragraph{Task Analysis.}
+Table~\ref{tab:subsets} shows that aggregate metrics mask larger degradation on tasks dense attention solves reliably. Token accuracy drops 1.74 points across all 144 tasks, 9.13 points among 43 tasks with dense accuracy above 50\%, and 17.0 points among 11 tasks above 85\%. These subsets are nested descriptive groups of the same 144 tasks rather than separate experiments. Quality degradation therefore depends on task characteristics, not density alone.
+
+\paragraph{Loss Analysis.}
+Figure~\ref{fig:attrib} shows that information loss arises from both selection stages, with Stage~2 budget truncation accounting for a substantial share at the operating point. Loss is uneven across layers. L18--27 hold 55\% of the needle mass, the share of attention on needle-bearing blocks, and lose the largest share (17\% of total), while early-layer loss is mainly imprecise scoring. Candidate hit, the fraction of needle-bearing blocks present among Stage~1 candidates, and kept hit, the fraction retained after final selection, show that coverage and budget allocation both affect quality.
+
+\subsection{The Joint Feasibility Map}
+\label{sec:deployable}
+
+% 【图11｜精度-速度-密度联合图】恢复原图；跨任务数据在正文引用表4说明。
+\begin{figure}[t]
+\centering
+\input{figures/fig_joint}
+\vspace{-0.5cm}
+\caption{Joint performance--quality feasibility for 7B single-needle retrieval at 16K.}
+\label{fig:joint}
+\end{figure}
+
+\paragraph{Joint feasibility.}
+Figure~\ref{fig:joint} plots speedup and token-accuracy gap against realized density for 7B at 16K, while Table~\ref{tab:sweep7b} reports other task families at the same densities. Speedup crosses $2\times$ at $s{\approx}0.28$ and reaches $1.18\times$ at $s{=}0.505$. We consider three illustrative deployment profiles, namely speed-first ($2\times$ speedup and $-2$\,pp token accuracy, Figure~\ref{fig:joint} green region), near-zero token gap (gray region), and strict zero loss in first-token accuracy or perplexity.
+
+\paragraph{Single-needle operating ranges.}
+On 16K single-needle retrieval, the 144-task gap shrinks from $-9.3$\,pp at $s{=}0.07$ to $-0.2$\,pp at $s{=}0.51$ but is non-monotonic, reaching $-3.4$\,pp at $s{=}0.24$. The speed-first intersection is $s{=}0.20$--0.23, and accuracy sets both edges rather than the $2\times$ boundary at 0.28, so a faster kernel would move neither. The near-zero profile lies at $s{=}0.40$--0.55 on the 36-task subset (gap $-0.5$ to $+1.2$\,pp, speedup $1.4\times$ to $1.1\times$, Figure~\ref{fig:joint}), and the 144-task gap remains $-0.3$ to $-0.2$\,pp. The 36-task subset resolves only $\pm5$--9\,pp, so the low-gap range is sample-level.
+
+\paragraph{Cross-task feasibility.}
+Across task families the intersection can be empty. RULER multikey loses 15--30\,pp of first-token accuracy at every measured density (20--25\,pp at 12 of 14), above the $-2$\,pp bar, while PG-19 perplexity falls from $+40.8\%$ to $+3.1\%$ through $s{=}0.505$ without returning to dense. Strict zero loss is infeasible within the measured range, and 5\% tolerance opens $s{\ge}0.40$ at only $1.2$--$1.4\times$ speedup. LongBench~v2 log-probability shifts between $-0.02$ and $-0.06$ nats across densities (Table~\ref{tab:sweep7b}). Because quality constraints differ by task and metric, feasible sets are per-workload.
+
+% 【小节5.5｜长度与任务结构】两块：任务族（7B 表4 + 14B 图12a）、长度（32K/64K与多针）。
+\subsection{Task Structure and Length}
+\label{sec:length}
+
+% 【图12｜跨任务与长度边界】说明见正文。
+\begin{figure*}[t]
+\centering
+\input{figures/fig_robust}
+\caption{Accuracy on 14B across RULER, LongBench v2, and PG-19, and length and multi-needle checks on 7B and 14B.}
+\label{fig:robust}
+\end{figure*}
+
+% 【表4｜7B 全密度扫描（任务扩展）】不含 NIAH 36/144（5.4 已给）；速度列固定，精度按任务分裂，LB 用 Δtop1 与 Δlp 两口径。
+\begin{table}[t]
+\caption{Density sweep on 7B across workload families.}
+\label{tab:sweep7b}
+\centering
+% \scriptsize
+\resizebox{\columnwidth}{!}{%
+\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}*{8}{c}@{}}
+\toprule
+\multirow{2}{*}{\textbf{$s$}} & \multicolumn{3}{c}{\textbf{RULER}} & \textbf{PG-19} & \textbf{LB-v2} & \multicolumn{2}{c}{\textbf{Speed}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-5}\cmidrule(lr){6-6}\cmidrule(lr){7-8}
+ & \textbf{$\Delta$tok} & \textbf{$\Delta$top1} & \textbf{$\Delta$lp} & \textbf{$\Delta$PPL} & \textbf{$\Delta$lp} & \textbf{ms} & \textbf{speedup} \\
+\midrule
+0.068 & $-4.6$ & $+0.6$ & $+0.149$ & $+40.8\%$ & $-0.049$ & 86.0 & $6.07\times$ \\
+0.109 & $-3.5$ & $-1.2$ & $+0.181$ & $+31.7\%$ & $-0.051$ & 124.8 & $4.18\times$ \\
+0.156 & $-2.1$ & $-1.9$ & $+0.113$ & $+27.1\%$ & $-0.026$ & 164.0 & $3.18\times$ \\
+0.165 & $-2.0$ & $-4.4$ & $+0.094$ & $+23.0\%$ & $-0.051$ & 172.1 & $3.04\times$ \\
+0.185 & $-1.1$ & $-3.8$ & $+0.103$ & $+19.6\%$ & $-0.050$ & 187.7 & $2.78\times$ \\
+0.204 & $-1.0$ & $-2.5$ & $+0.145$ & $+17.3\%$ & $-0.032$ & 203.6 & $2.57\times$ \\
+0.224 & $-1.4$ & $-2.5$ & $+0.109$ & $+13.5\%$ & $-0.037$ & 219.5 & $2.38\times$ \\
+0.243 & $-1.0$ & $-4.4$ & $+0.094$ & $+11.6\%$ & $-0.020$ & 235.4 & $2.22\times$ \\
+0.263 & $-2.1$ & $-2.5$ & $+0.103$ & $+11.1\%$ & $-0.020$ & 250.1 & $2.09\times$ \\
+0.303 & $-1.2$ & $-3.1$ & $+0.091$ & $+8.5\%$ & $-0.030$ & 281.7 & $1.85\times$ \\
+0.352 & $-2.3$ & $-1.9$ & $+0.068$ & $+5.7\%$ & $-0.059$ & 322.4 & $1.62\times$ \\
+0.401 & $-2.4$ & $-3.8$ & $+0.043$ & $+4.5\%$ & $-0.023$ & 362.4 & $1.44\times$ \\
+0.452 & $-1.8$ & $-4.4$ & $-0.022$ & $+3.7\%$ & $-0.033$ & 402.3 & $1.30\times$ \\
+0.505 & $-1.2$ & $-2.5$ & $+0.021$ & $+3.1\%$ & $-0.026$ & 444.0 & $1.18\times$ \\
+\bottomrule
+\end{tabular*}
+}
+\end{table}
+
+\paragraph{Task structure.}
+Table~\ref{tab:sweep7b} extends the 7B sweep to RULER, PG-19, and LongBench~v2, while Figure~\ref{fig:robust}(a) reports 14B across the same families. RULER's aggregate token gap stays between $-1.0$ and $-4.6$\,pp and its log-probability gap changes sign twice, hiding the multikey loss. On 14B at $s{=}0.204$, the $-5.0$\,pp first-token gap concentrates in multikey ($-25.0$\,pp) and single-leaf ($-15.0$\,pp), while the other six subtasks stay within $\pm5$\,pp, and long-form perplexity rises 13.1\% (26.73$\rightarrow$30.23, paired interval excluding zero). This is consistent with the $k$-segment max proxy inflating distant-block scores and crowding out the local and diagonal blocks these subtasks rely on, so aggregate token accuracy can miss language-modeling loss.
+
+\paragraph{Length and retrieval structure.}
+Figure~\ref{fig:robust}(b) tests longer contexts. At 32K the 7B dense baseline is low (0.174), while 14B dense is 0.244 and sparse loses 5.1\,pp, which suggests a tighter constraint, though the check is directional. At 64K both arms score zero, an evaluation floor rather than a quality difference. On 7B at 16K and $s{=}0.20$, multi-needle retrieval at $k{=}2$ loses 16.6\,pp (95\% CI $[-21.6,-11.5]$) across six prompt pairs from two seeds, because the fixed budget must cover multiple signals. The 16K single-needle result therefore does not transfer to this operating point.
+
+% 【小节5.6｜跨模型迁移】同一pipeline在14B（g=5）与Llama-8B（g=4）上只需改host侧tiling；排序由注意力占比解释；310B验证kernel可移植性并支持独立再拟合。
+\subsection{Cross-Model and Cross-Hardware Transfer}
+\label{sec:crossmodel}
+% 【第1段｜迁移结果】精度与加速比结果，排序由注意力占比决定。
+\paragraph{Cross-model Results.}
+Figure~\ref{fig:crossmodel} reports the same pipeline on a larger sibling (Qwen2.5-14B, $g{=}5$) and a different family (Llama-8B, $g{=}4$), where adapting requires only host-side tiling (\S\ref{sec:kernel}). The observed speedup ordering is consistent with the attention share of dense TTFT (56.0, 59.6, and 60.7\% for 7B, 8B, and 14B), with speedups of $1.53\times$, $1.62\times$, and $1.65\times$. Token accuracy differs by $-3.1$\,pp on 14B and $-0.4$\,pp on 8B. Within each model, sparse TTFT varies by at most 0.45\% across task families, so prefill cost depends on model and length, not content.
+
+% 【图13｜跨模型迁移】说明见正文。
+\begin{figure}[t]
+\centering
+\input{figures/fig_crossmodel}
+\caption{Cross-model transfer at 16K and density 0.20.}
+\label{fig:crossmodel}
+\end{figure}
+
+% 【图14｜decode】说明见正文。图15 比图16 窄约 1.68cm，居中后绘图区右移 0.84cm；负间距取两倍偏移，因为 \centering 会重新居中缩短后的行，净左移为一半。
+\begin{figure*}[t]
+\centering
+\hspace*{-1.68cm}\input{figures/fig_decode}
+\caption{Decode latency and break-even analysis across batch sizes at 16K.}
+\label{fig:decode}
+\end{figure*}
+
+% 【第2段｜310B移植与独立再拟合】8.59x、24/24趋势一致、数值吻合；2K/4K拟合预测8K/16K留出锚点3.0% MAPE，b_blk稳定；结构不依赖单板。
+\paragraph{Cross-device Portability.}
+The kernel also ports to a second sparse-incapable Ascend board, the 310B (single AI core, no vendor sparse operator). At 16K and nominal density 0.1 (realized 0.113), the block-skip kernel reaches $8.59\times$ attention-level speedup over the dense kernel on the same board and 400--430\,GFLOP/s. Speed trends agree on both boards in 24/24 kernel cases. In 6 cross-platform numerical cases on real Qwen2.5-1.5B $Q/K/V$ at $L{=}4096$, outputs match to three significant digits, with maximum relative error $4.2\times10^{-4}$ and no NaN or Inf. Because the 310B torch\_npu stack lacks full-model forward, we validate kernel and cost-model portability by independent refit. Fitted on 2K/4K only, the same two-term form predicts held-out 8K/16K anchors to 3.0\% MAPE (5.8\% worst), with per-block slope stable at 19.0--20.3\,$\mu$s, showing that the block-count structure transfers across devices.
+% , since selector and accuracy behaviour are measured on one board.
+% The constants are device-specific but the block-count structure is not, so the calibration is not an artifact of one board. We claim kernel portability and cost-model portability under refitting, not end-to-end system portability. The selector, the accuracy behaviour, and the feasible region are all measured on a single board, and a second device that can run the full model is left to future work.
+
+% 【小节5.7｜decode】decode不是缩小版prefill；静态复用+滑窗覆盖87-93%；s4在batch 1/4/8取得1.006/1.039/1.134x；请求级回本点1450/232/69步。
+\subsection{Decode}
+\label{sec:decode-eval}
+% 【第1段｜decode测量与s4/s28对比】注意力占比与上限，两种压缩臂的差异及原因。
+\paragraph{Decode Bottleneck.}
+Decode is governed by request-level amortization rather than density. At 16K and batch~1 attention is 4.2\% of a decode step, and removing a repeated weight-layout conversion raises its share to only 10.4\%, so end-to-end gain is bounded at $1.04\times$ in the measured step and $1.12\times$ in steady state (\S\ref{sec:hwmismatch}). 
+Figure~\ref{fig:decode}(a) compares decode-step latency at density 0.20 under real-document prompts across batches 1, 4, and 8. 
+We select once at the end of prefill, reuse the block table across steps, and add a two-block sliding window. Together, the reused block table and the two-block window cover 87--93\% of true attention mass. 
+Over eight generated steps, which all fall inside the window, the group-compressed arm ($s4$, one compressed KV buffer per KV-head group) gains $1.006\times/1.039\times/1.134\times$ at batch 1/4/8, while the per-query-head arm ($s28$, one compressed KV buffer per query head) is a net loss at every batch because its KV read volume is $1.42\times$ dense. 
+
+% 【第2段｜请求级决策】净收益NΔT - T_compress，回本步数N_be；共享部署只容batch<=4；decode稀疏是长输出优化。
+\paragraph{Request-level Amortization.}
+A request incurs a one-time 2.71\,s block-selection and KV-compaction cost, so the net gain is $N\Delta T_{\mathrm{step}}-T_{\mathrm{compress}}$ and the break-even is $N_{\mathrm{be}}=T_{\mathrm{compress}}/\Delta T_{\mathrm{step}}$, about 1450 output tokens at batch~1, 232 at batch~4, and 69 at batch~8 (Figure~\ref{fig:decode}(b)). 
+The break-even uses the measured 1.87\,ms saving per step at batch 1. The gray band marks an illustrative typical-output range.
+Batch~8 breaks even early but needs exclusive device use. Shared deployment fits only batch$\le$4, capping gain at 3.9\%, so decode sparsity pays for long outputs.
+
+% 【小节5.8｜与其他选择器对比】两段式以27%成本达到98.6%召回；GPU导向选择器两轴皆被支配；保真度检查排除移植bug；端到端只有两段式留在噪声带内。
+\subsection{Comparison with Other Selectors}
+\label{sec:compare}
+% 【第1段｜成本-召回两轴与保真度】八选择器对比，成本-召回结论与移植保真度检查。
+\paragraph{Selector Quality and Cost.}
+Figure~\ref{fig:selectors}(a) compares eight selectors on the same dense $Q/K$ of 14B at 16K and density 0.20, namely two data-independent baselines (static and random), four ported GPU methods (Quest, InfLLM, MoBA, XAttention), our two-stage selector, and an oracle. The oracle ranks blocks by exact attention mass from the last eight query rows under the same causal mask, guards, and per-row budget, broadcasts one table across rows, and uses no per-head redistribution. Two-stage reaches 98.6\% of oracle needle recall, the fraction of needle-bearing KV blocks retained, at 27\% of oracle cost (0.574 at 30.8\,ms/layer vs.\ 0.582 at 115.1\,ms/layer), and dominates all four ported selectors (90.8--380.5~ms/layer, recall 0.337--0.434). Static and random span 1.5--84.9~ms/layer for recall 0.255--0.333. Their costs include score materialization and dispatch, whereas isolated scoring costs 5.9--15.9~ms/layer (1.1--3.0\% of dense attention), so selection quality, not scoring cost, limits them. Batched Quest, InfLLM, and MoBA match per-head references and select identical blocks at 2K and 16K on 7B and 14B.
+
+\paragraph{End-to-end Accuracy.}
+Figure~\ref{fig:selectors}(b) confirms that selector recall determines end-to-end accuracy. Among the selectors in Figure~\ref{fig:selectors}(b), only two-stage has a 95\% CI including zero on 14B at 16K and $s{=}0.204$ ($n{=}36$, $-3.14$\,pp, 95\% CI $[-7.1,+0.5]$), whereas oracle, Quest, and InfLLM lie below zero. On the sparse trajectory oracle needle recall (0.550) falls below two-stage's (0.574), so it is a mass-recall reference, not an accuracy upper bound. A causal sliding window at density 0.216 costs 1.5~ms/layer but recalls 0.333 of needle blocks, losing 29.1\,pp across 54 tasks and 63.9\,pp on the 16 dense-solvable tasks. Sink-plus-diagonal selection alone loses 35.3 and 67.1\,pp on the same sets. On those 16 tasks two-stage loses 0.713 nats (95\% CI $[-1.21,-0.26]$) and 12.6\,pp, so content-dependent selection is essential.
+% 【图15｜八个选择器】说明见正文。
+\begin{figure*}[t]
+\centering
+\input{figures/fig_selectors}
+\caption{Selector cost and quality comparison on identical dense $Q/K$ inputs (NIAH, 14B, 16K).}
+\label{fig:selectors}
+\end{figure*}
+
+% 【小节5.9｜消融与模型指导的决策】打分代理影响大于kernel微调；块大小128为运行选择；按头预算免费、按层零和；护栏不可省；模型只预测成本侧。
+\subsection{Ablations Study and Model-Guided Decisions}
+\label{sec:ablation}
+% 【第1段｜消融总览】逐项说明各设计维度的结论与最终选择。
+\paragraph{Ablation Results.}
+These choices interact (Table~\ref{tab:ablation}). The score proxy matters more than kernel micro-optimizations, and guards are mandatory. Without the sink guard, a zero-keep row produces NaN and layer~27 takes 601\,ms/layer. With guards, the layer time is 104.6/178.7/246.6\,ms at densities 0.097/0.173/0.253, and seven-layer speedup reaches 4.65/2.70/1.91$\times$ with accuracy unchanged. Pipeline gains saturate because 97\% of block cost is the serial chain.
+
+% 【表5｜消融】六个设计维度的结论与最终选择。
+\begin{table}[t]
+\caption{Ablation results for selector and kernel design choices on NIAH at 16K. Hit denotes needle-block hit.}
+\label{tab:ablation}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}m{1.5cm}>{\raggedright\arraybackslash}m{4.95cm}>{\raggedright\arraybackslash}m{1.65cm}@{}}
+\toprule
+Dimension & Finding & Decision \\
+\midrule
+Scoring & pool $<$ k-means $<$ k-segment $<$ two-stage & two-stage \\
+Block size & number hit $+4$--6\,pp, 1.2--1.6$\times$ slower & 128 \\
+Budget & per-head hit $+2.1$\,pp, no cost, per-layer flat & per-head \\
+Stages & multiplier 2 closes 81\%, 3 adds little & 2 \\
+Guards & sink and negative-row guards prevent NaN & on \\
+Pipeline & v2 4.5--4.7\% faster, bit-identical & v2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Hardware--Quality Alignment.}
+Hardware efficiency and quality do not align. Block size 64 raises needle-block hit by 4--6\,pp at 1.2--1.6$\times$ the time, but its end-to-end difference is unresolved within $\pm5$\,pp, so we keep 128. A sliding window costs 1.5\,ms/layer but loses 29.1\,pp, whereas per-head budget improves needle-block hit by 2.1\,pp at no cost and attention-kernel pipeline v2 is 4.5--4.7\% faster with identical output. The conflict is block granularity and selector capacity, not overhead.
+
+% 【第2段｜模型指导决策与可计算性边界】成本模型只预测成本侧：六留出点12.1% MAPE、2.5x目标所需密度差<=0.04、可做离散选择；不能给出精度可行密度。
+\paragraph{Model-guided Decisions.}
+The cost model describes only the cost side. Calibrated on three 16K anchors, it predicts six held-out 8K/32K anchors with 12.1\% MAPE (Table~\ref{tab:lenval}), and its density for a $2.5\times$ target is within 0.04 of the measured value (0.213 vs.\ 0.247, 0.229 vs.\ 0.227, 0.241 vs.\ 0.263 at 8K/16K/32K), delivering 115\%/99\%/109\% of target speedup. It can guide block-size and density selection without a board-level grid search, but cannot determine a quality-feasible density, which must be measured per task.
+% 【小节5.10｜成本模型残差】残差全部来自compute段；16K样本内0.9-3.6%、总量≤3.3%；8K/32K保守9-17%（2.2-3.6倍层间sd）；单侧偏差不改变决策符号。
+\subsection{Cost Model Validation and Residual Analysis}
+\label{sec:residual}
+% 【表6｜跨长度留出验证】16K标定常数预测8K/32K的9锚点；16K三行为样本内，8K/32K六行为留出；select为实测项。
+\begin{table}[t]
+\caption{Cost-model prediction accuracy at the calibration and held-out context lengths (16K in-sample, 8K/32K held out).}
+\label{tab:lenval}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}ccccc@{}}
+\toprule
+\textbf{$L$} & \textbf{$s$} & \textbf{Meas.\ (ms/layer)} & \textbf{Pred.\ (ms/layer)} & \textbf{Err.} \\
+\midrule
+\multirow{3}{*}{8K}  & 0.1366 & 30.66  & 35.90  & $+17.1$\% \\
+                     & 0.2157 & 46.48  & 53.00  & $+14.0$\% \\
+                     & 0.3099 & 64.66  & 73.36  & $+13.5$\% \\
+\midrule
+\multirow{3}{*}{16K} & 0.1015 & 96.34  & 99.84  & $+3.6$\% \\
+                     & 0.1862 & 174.08 & 172.50 & $-0.9$\% \\
+                     & 0.2746 & 250.49 & 248.33 & $-0.9$\% \\
+\midrule
+\multirow{3}{*}{32K} & 0.1028 & 343.03 & 376.91 & $+9.9$\% \\
+                     & 0.2018 & 653.87 & 715.31 & $+9.4$\% \\
+                     & 0.3015 & 971.03 & 1056.10 & $+8.8$\% \\
+\bottomrule
+\end{tabular*}
+\end{table}
+% \begin{table}[t]
+% \caption{Kernel validation (16K in-sample, 8K/32K held out).}
+% \label{tab:lenval}
+% \centering
+% \footnotesize
+% \setlength{\tabcolsep}{3pt}
+% \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrrr@{}}
+% \toprule
+% $L$ & $s$ & Meas.\ (ms/layer) & Pred.\ (ms/layer) & Err. \\
+% \midrule
+% 8192 & 0.1366 & 30.66 & 35.90 & $+17.1$\% \\
+% 8192 & 0.2157 & 46.48 & 53.00 & $+14.0$\% \\
+% 8192 & 0.3099 & 64.66 & 73.36 & $+13.5$\% \\
+% 16384 & 0.1015 & 96.34 & 99.84 & $+3.6$\% \\
+% 16384 & 0.1862 & 174.08 & 172.50 & $-0.9$\% \\
+% 16384 & 0.2746 & 250.49 & 248.33 & $-0.9$\% \\
+% 32768 & 0.1028 & 343.03 & 376.91 & $+9.9$\% \\
+% 32768 & 0.2018 & 653.87 & 715.31 & $+9.4$\% \\
+% 32768 & 0.3015 & 971.03 & 1056.10 & $+8.8$\% \\
+% \bottomrule
+% \end{tabular*}
+% \end{table}
+\paragraph{Model Residual Analysis.}
+The model's residual is structural. Since selection cost is measured directly, residuals reflect errors in the compute-stage model. At the three in-sample 16K anchors the kernel error is 0.9--3.6\%, and including measured selection the total stays within 3.3\%. At the six held-out 8K/32K anchors the model is conservative by 9--17\%, consistent with per-block cost drifting with KV footprint. That deviation is 2.2--3.6 times the seven-layer standard deviation, whereas 16K anchors deviate by at most 0.5$\sigma$. The bias is one-sided and vanishes at 16K, so away from the calibration length the model overpredicts kernel latency rather than overstating speedup. Recalibration removes it.

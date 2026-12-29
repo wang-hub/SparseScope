@@ -1,0 +1,31 @@
+% Figure: cross-model TTFT transfer (single column)
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.96\columnwidth, height=3.2cm,
+  ybar, bar width=10pt,
+  xmin=0.4, xmax=3.6, ymin=0, ymax=82,
+  xtick={1,2,3},
+  xticklabels={7B\\{\normalsize 56.0\%}, 8B\\{\normalsize 59.6\%}, 14B\\{\normalsize 60.7\%}},
+  xticklabel style={align=center, font=\normalsize},
+  ylabel={TTFT (s)}, xlabel={model (attention share of dense TTFT)},
+  label style={font=\normalsize}, tick label style={font=\normalsize},
+  axis lines=left, axis line style={draw=black!55, line width=0.4pt},
+  tick style={draw=black!45, line width=0.4pt},
+  ymajorgrids, grid style={black!6},
+  legend columns=2,
+  legend style={font=\normalsize, draw=none, fill=none,
+    text opacity=1, at={(0.06,1.10)}, anchor=north west,
+    inner sep=1pt, column sep=8pt},
+  legend cell align=left,
+]
+\addplot[area legend, fill=cGrayL, draw=black!45] coordinates {(1,26.13) (2,32.69) (3,58.93)};
+\addlegendentry{dense}
+\addplot[area legend, fill=cOrange, draw=cOrange!80!black] coordinates {(1,17.10) (2,20.13) (3,35.81)};
+\addlegendentry{sparse}
+% end-to-end speedup above each dense bar
+\node[font=\normalsize, text=cBlue, anchor=south] at (axis cs:1,28.4) {1.53$\times$};
+\node[font=\normalsize, text=cBlue, anchor=south] at (axis cs:2,35.0) {1.62$\times$};
+\node[font=\normalsize, text=cBlue, anchor=south] at (axis cs:3,61.2) {1.65$\times$};
+
+\end{axis}
+\end{tikzpicture}

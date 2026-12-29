@@ -1,0 +1,33 @@
+% Figure: 16K TTFT decomposition (single column)
+\begin{tikzpicture}
+\begin{axis}[
+  width=6.6cm, height=3.45cm,
+  xmin=0, xmax=31, clip=false,
+  ytick={0,1}, yticklabels={2-stage,dense},
+  ymin=-0.62, ymax=1.62,
+  xtick={0,10,20,30},
+  xlabel={TTFT (s)},
+  tick label style={font=\normalsize}, label style={font=\normalsize},
+  axis lines=left, axis line style={draw=black!55, line width=0.4pt},
+  tick style={draw=black!45, line width=0.4pt},
+  xmajorgrids, grid style={black!6},
+]
+\fill[cBlue]  (axis cs:0,0.86)     rectangle (axis cs:14.63,1.14);
+\fill[cGrayL] (axis cs:14.63,0.86) rectangle (axis cs:26.13,1.14);
+\fill[cBlue]  (axis cs:0,-0.14)    rectangle (axis cs:5.73,0.14);
+\fill[cGrayL] (axis cs:5.73,-0.14) rectangle (axis cs:17.10,0.14);
+\node[font=\normalsize, text=white]    at (axis cs:7.3,1)  {14.6};
+\node[font=\normalsize, text=black!85] at (axis cs:20.4,1) {11.5};
+\node[font=\normalsize, text=white]    at (axis cs:2.85,0) {5.7};
+\node[font=\normalsize, text=black!85] at (axis cs:11.4,0) {11.4};
+\node[font=\normalsize\bfseries, text=black!85, anchor=west] at (axis cs:26.45,1) {26.13};
+\node[font=\normalsize\bfseries, text=black!85, anchor=west] at (axis cs:17.42,0) {17.10};
+\draw[<->, cRed, line width=0.6pt] (axis cs:17.10,0.35) -- (axis cs:26.13,0.35)
+  node[midway, above=1pt, font=\normalsize, text=cRed] {9.0\,s};
+% colour key
+\fill[cBlue]  (axis cs:2.3,1.38)  rectangle (axis cs:3.6,1.52);
+\node[font=\normalsize, anchor=west, text=black!80] at (axis cs:3.8,1.45) {attn};
+\fill[cGrayL] (axis cs:10.6,1.38)  rectangle (axis cs:11.9,1.52);
+\node[font=\normalsize, anchor=west, text=black!80] at (axis cs:12.1,1.45) {other};
+\end{axis}
+\end{tikzpicture}

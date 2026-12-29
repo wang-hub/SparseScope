@@ -1,0 +1,67 @@
+% Figure: selector quality-cost and end-to-end consequence (full width)
+\begin{tikzpicture}
+% ================= (a) quality vs cost =================
+\begin{axis}[
+  name=sa, at={(0,0)}, anchor=south west,
+  width=7.7cm, height=5.0cm,
+  title={(a) selector quality and cost},
+  title style={font=\normalsize\bfseries, yshift=1pt},
+  xmode=log, log basis x=10,
+  xmin=1, xmax=600, ymin=0.20, ymax=0.66,
+  xlabel={selection cost (ms/layer)}, ylabel={needle hit rate},
+  xtick={1,10,100,1000}, xticklabels={1,10,100,1000},
+  tick label style={font=\normalsize}, label style={font=\normalsize},
+  axis lines=left, axis line style={draw=black!55, line width=0.4pt},
+  tick style={draw=black!45, line width=0.4pt},
+  ymajorgrids, grid style={black!6},
+  legend columns=1, legend cell align=left,
+  legend style={font=\normalsize, draw=none, fill=white, fill opacity=0.9,
+    text opacity=1, at={(0.02,0.98)}, anchor=north west,
+    inner sep=1pt, row sep=0.4pt},
+]
+\draw[dashed, black!35, line width=0.4pt] (axis cs:1,0.50) -- (axis cs:600,0.50);
+\node[font=\normalsize, text=black!50, anchor=south east] at (axis cs:592,0.507) {half-needle};
+\addplot[only marks, mark=o, mark size=2.2pt, draw=cGray, fill=cGray!20] coordinates {
+  (1.5,0.3333) (84.9,0.2552) (90.8,0.3639) (136.4,0.3369) (189.5,0.4340) (380.5,0.3520)};
+\addlegendentry{GPU-style}
+\addplot[only marks, mark=diamond*, mark size=3.0pt, draw=cBlue, fill=cBlue]
+  coordinates {(115.1,0.5817)};
+\addlegendentry{oracle}
+\addplot[only marks, mark=star, mark size=4.6pt, draw=cOrange, fill=cOrange]
+  coordinates {(30.8,0.5738)};
+\addlegendentry{two-stage}
+% point labels
+\node[font=\normalsize, anchor=south west, text=black!70] at (axis cs:1.66,0.340) {static};
+\node[font=\normalsize, anchor=north, text=black!70] at (axis cs:84.9,0.257) {random};
+\node[font=\normalsize, anchor=south, text=black!70] at (axis cs:90.8,0.372) {MoBA};
+\node[font=\normalsize, anchor=north, text=black!70] at (axis cs:136.4,0.328) {Quest};
+\node[font=\normalsize, anchor=south, text=black!70] at (axis cs:189.5,0.442) {InfLLM};
+\node[font=\normalsize, anchor=north, text=black!70] at (axis cs:380.5,0.343) {XAttn};
+\node[font=\normalsize, anchor=south, text=cBlue] at (axis cs:115.1,0.591) {oracle};
+\node[font=\normalsize, anchor=south, text=cOrange!80!black] at (axis cs:30.8,0.583) {two-stage};
+\end{axis}
+
+% ================= (b) end-to-end accuracy =================
+\begin{axis}[
+  name=sb, at={(sa.east)}, anchor=west, xshift=30mm,
+  width=7.6cm, height=5.0cm,
+  xbar, bar width=8pt,
+  xmin=-40, xmax=4, ymin=0.4, ymax=4.6,
+  title={(b) end-to-end $\Delta$accuracy (pp)},
+  title style={font=\normalsize\bfseries, yshift=1pt},
+  ytick={1,2,3,4}, yticklabels={two-stage,mass-Oracle,InfLLM,Quest},
+  xlabel={$\Delta$token accuracy (pp)},
+  tick label style={font=\normalsize}, label style={font=\normalsize},
+  axis lines=left, axis line style={draw=black!55, line width=0.4pt},
+  tick style={draw=black!45, line width=0.4pt},
+  xmajorgrids, grid style={black!6},
+]
+\addplot[fill=cOrange, draw=cOrange!80!black] coordinates {(-3.14,1)};
+\addplot[fill=cGrayL, draw=black!45] coordinates {(-4.60,2) (-25.12,3) (-30.95,4)};
+% value labels
+\node[font=\normalsize, anchor=east, text=black!80] at (axis cs:-3.5,1) {-3.14};
+\node[font=\normalsize, anchor=east, text=black!80] at (axis cs:-5.0,2) {-4.60};
+\node[font=\normalsize, anchor=east, text=black!80] at (axis cs:-25.6,3) {-25.12};
+\node[font=\normalsize, anchor=east, text=black!80] at (axis cs:-31.4,4) {-30.95};
+\end{axis}
+\end{tikzpicture}

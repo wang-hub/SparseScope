@@ -1,0 +1,60 @@
+% Figure 1: organization of an inference NPU (Da Vinci-style AI core), compact single-column layout
+\begin{tikzpicture}[font=\scriptsize, >=Latex,
+  box/.style={draw, rounded corners=1.5pt, align=center, inner sep=1.4pt,
+    line width=0.5pt, minimum height=0.52cm},
+  mem/.style={box, fill=cGrayL!55, draw=black!45},
+  eng/.style={box, fill=cOrange!14, draw=cOrange!65},
+  mat/.style={box, fill=cBlue!12, draw=cBlue!55},
+  buf/.style={box, fill=cGreen!12, draw=cGreen!55},
+  ctl/.style={box, fill=cGrayL!40, draw=black!45},
+  arr/.style={->, line width=0.6pt, draw=black!70},
+  darr/.style={->, dashed, line width=0.5pt, draw=black!55},
+]
+% ---- memory hierarchy (left) ----
+\node[mem, minimum width=0.95cm] (hbm) at (0.55,4.50) {HBM};
+\node[mem, minimum width=0.95cm] (l2)  at (0.55,3.75) {L2};
+\draw[<->, line width=0.6pt, draw=black!70] (hbm) -- (l2);
+
+% ---- AI core ----
+\draw[dashed, black!50, line width=0.6pt] (1.30,2.10) rectangle (7.50,5.50);
+\node[anchor=south east, font=\scriptsize\bfseries, text=black!65] at (7.40,2.18)
+  {AI Core (one of $N$)};
+
+% ---- row 1: input path ----
+\node[eng, minimum width=0.85cm] (mte2) at (1.95,4.45) {MTE2};
+\node[buf, minimum width=0.70cm] (l1)   at (3.00,4.45) {L1};
+\node[eng, minimum width=0.85cm] (mte1) at (4.05,4.45) {MTE1};
+\node[buf, minimum width=0.85cm, minimum height=0.38cm] (l0a) at (5.25,4.70) {L0A};
+\node[buf, minimum width=0.85cm, minimum height=0.38cm] (l0b) at (5.25,4.20) {L0B};
+\node[mat, minimum width=1.10cm, minimum height=0.86cm] (cube) at (6.60,4.45) {Cube\\$16^3$};
+
+% ---- row 2: output path ----
+\node[buf, minimum width=0.90cm] (l0c) at (6.60,3.15) {L0C};
+\node[buf, minimum width=1.15cm, minimum height=0.70cm] (ub) at (5.20,3.15) {Unified\\buffer};
+\node[mat, minimum width=0.85cm] (vec)  at (3.95,3.15) {Vector};
+\node[eng, minimum width=0.85cm] (mte3) at (2.75,3.15) {MTE3};
+
+% ---- scalar control ----
+\node[ctl, minimum width=1.45cm, minimum height=0.40cm] (scalar) at (2.15,5.15) {Scalar control};
+
+% ---- data movement (solid) ----
+\draw[arr] (l2.east) -- (mte2.west);
+\draw[arr] (mte2) -- (l1);
+\draw[arr] (l1) -- (mte1);
+\draw[arr] (mte1.east) -- (l0a.west);
+\draw[arr] (mte1.east) -- (l0b.west);
+\draw[arr] (l0a.east) -- (6.05,4.70);
+\draw[arr] (l0b.east) -- (6.05,4.20);
+\draw[arr] (cube.south) -- (l0c.north);
+\draw[arr] (l0c.west) -- (ub.east);
+\draw[<->, line width=0.6pt, draw=black!70] (ub.west) -- (vec.east);
+\draw[arr] (vec.west) -- (mte3.east);
+\draw[arr] (mte3.south) -- (2.75,2.45) -- (0.55,2.45) -- (0.55,3.49);
+\node[font=\scriptsize, text=black!60, anchor=west] at (2.88,2.53) {write back};
+
+% ---- control (dashed) ----
+\draw[dashed, line width=0.5pt, draw=black!55] (scalar.east) -- (6.60,5.15);
+\draw[darr] (scalar.south) -- (mte2.north);
+\draw[darr] (4.05,5.15) -- (mte1.north);
+\draw[darr] (6.60,5.15) -- (cube.north);
+\end{tikzpicture}

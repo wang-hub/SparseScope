@@ -1,0 +1,82 @@
+% 【图7｜系统总览】两段式选择器产出块表，跳块kernel消费块表并跳过其余块；成本模型位于两者之上，既做设计选择也做边界预测；按头预算在头间重加权块表；decode复用prefill块表并摊销一次性压缩。
+\begin{figure*}[t]
+\centering
+\input{figures/fig_overview}
+\caption{Overview of the \sys{} framework.}
+\label{fig:overview}
+\end{figure*}
+
+% 【文件说明】第4节 系统设计：四个组件（成本模型、两段式选择器、跳块kernel、decode复用路径）及实现。
+\section{System Design}
+\label{sec:system}
+% 【第1段｜四个组件总览】成本模型预测边界；两段式选择器粗筛+精排；跳块kernel消费块表并跳过；decode复用prefill选择并摊销。
+\sys{} combines a two-stage block selector, a block-sparse FlashAttention kernel~\cite{fa}, and a decode path that reuses prefill selection (Figure~\ref{fig:overview}). The cost model in \S\ref{sec:model} guides the execution design and predicts its performance boundary. The selector produces a Boolean block table. The kernel consumes it directly, skips unselected blocks, and avoids explicit gather and score-matrix materialization.
+
+% 【小节4.1｜两段式块选择】第一段k-segment代理粗筛并只扩大候选集；第二段精确重排；候选倍数2；运行时阈值化与护栏；按头预算。
+\subsection{Two-Stage Block Selection}
+\label{sec:select}
+% 【第1段｜第一段粗筛与三个护栏】单一粗筛是精度损失主因，故拆两段；stage1用k-segment代理、只扩大候选集；sink/局部窗口/k_min护栏。
+A single coarse scoring stage is the main source of selection error, so we screen cheaply and rerank exactly. In Stage~1, each KV block is divided into eight segments represented by centroids. For each query block, the $k$-segment proxy scores a block by the maximum inner product between a segment centroid and the last eight query tokens. This reads $Q$ and $K$ once, avoids constructing the full score matrix, and batches the $8\times8$ per-head products. It retains twice the final block budget as candidates. The diagonal block, the sink block, and a minimum of $k_{\min}{=}4$ blocks per query row are preserved as guards. 
+% Both are fixed parameters of this low-cost screen, not claimed optima.
+
+% 【第2段｜第二段精确重排与候选倍数】stage2在候选集内用精确max-pooled QK重排取top-k；无排序误差，但2k到k的预算截断仍会丢块；倍数2为Pareto点。
+Stage~2 computes an exact max-pooled $QK$ score over all tokens in candidate blocks and selects the final top-$k$, so ranking within candidates is exact. The remaining approximation truncates $2k$ candidates to the budget. On 7B at 16K and density 0.20, raising the multiplier from $1\times$ to $2\times$ improves the 36-task subset's $\Delta\mathrm{lp}$ from $-0.335$ to $-0.064$, closing 81\% of the single-stage gap. A $3\times$ candidate set adds little candidate recall offline at higher cost, so we use $2\times$.
+
+% 【第3段｜运行时阈值化与三个数值护栏】行归一化分数+离线分位数+bool mask而非运行时top-k；fp32累加；只比较归一化r∈[-1,1]；密度全局统计；sink/负行/k_min三个护栏。
+The selector also needs numerical safeguards. It uses a row-normalized score with an offline quantile threshold $\tau$ and a boolean mask rather than runtime top-$k$, because scores accumulate in fp32 and are compared only after normalization. The final-layer $Q$ has outlier channels reaching $\pm10^5$ that overflow fp16, so only the normalized score $r\in[-1,1]$ is compared. A row with positive maximum uses $r{=}s/\mathrm{rowmax}$, and a negative row with positive range uses $r{=}(s-\mathrm{rowmin})/(\mathrm{rowmax}-\mathrm{rowmin})$. A row whose maximum is near zero, or whose range is non-positive, passes all causal blocks. Selected blocks satisfy $r\ge\tau$. We count density globally as retained blocks divided by causal candidate blocks, summed over heads and query rows, including guards in the numerator. A per-row mean would inflate density because early rows where $k_{\min}$ dominates are counted equally. Guards preserve the diagonal block, the sink block, and at least $k_{\min}{=}4$ blocks per row, which prevents zero-keep NaNs.
+
+% 【第4段｜按头预算】检索头对稀疏敏感、平滑头不敏感，故按分数方差估计头重要性并用多选背包重分配固定总预算；按层重分配是零和。
+Heads differ in sparsity sensitivity. Retrieval heads with sharp attention are more vulnerable than smooth heads~\cite{duoattention}. As an empirical heuristic, we estimate head importance from score variance and redistribute the fixed budget across heads with a multi-choice knapsack at no measurable cost. Cross-layer reallocation did not improve accuracy significantly, so layer budgets stay uniform.
+
+% 【小节4.2｜跳块FlashAttention kernel】三条硬约束（无gather、无score物化、无硬件稀疏）决定kernel形态；逐块执行链；流水优化与跨块流水；接口约束与tiling。
+\subsection{Block-Sparse FlashAttention Kernel}
+\label{sec:kernel}
+
+% 【第1段｜三条约束与逐块链】无gather、无score物化、无硬件稀疏决定kernel形态；块表；逐块执行链。
+Three hard constraints fix the kernel's shape. \emph{No gather.} On 16--32\,MB transfers, token-level gather sustains about 90\,GB/s versus about 205\,GB/s for contiguous reads, about 44\% of contiguous-read bandwidth, so the kernel indexes blocks in place. \emph{No score materialization.} Materializing the $L\times L$ score matrix accounts for 27--30\% of dense $QK$ time and is meaningless once blocks are skipped. \emph{No hardware sparsity.} The device exposes no sparse interface and its matrix unit accepts only regular tiled layouts, so the gain must come from skipping blocks. $Q$, $K$, and $V$ are held in a tiled layout aligned to the $16\times16$ tile, and the selector hands the kernel a \texttt{bool}$[h,q,b]$ block table. Selected blocks are non-contiguous but internally tiled.
+
+Each selected block executes a fixed chain. With $Q$ resident in L0A and $K_j$ in L0B, the cube computes $S_j{=}QK_j^{\top}$ into an fp32 L0C tile, which moves to the unified buffer and receives a causal mask on the diagonal block, scaling by $1/\sqrt{d}$, and row-max reduction. The vector unit updates the running maximum, rescales the previous accumulator, forms $P{=}e^{S_j-m_{\mathrm{new}}}$, accumulates the row sum, and casts $P$ to fp16 into L0A. With $V_j$ in L0B, a second multiply produces $PV$ in L0C, and the rescaled product is added to the accumulator. Unselected blocks are skipped wholesale, and the kernel launches once per layer, so the launch floor is paid once.
+
+% 【第2段｜流水优化与跨块流水】L1双缓冲/事件同步/Q常驻；串行链封顶；跨块双缓冲流水与算法。
+
+Three pipeline optimizations make this chain competitive. L1 double buffering prefetches the next block while the current computes, precise event synchronization replaces full-pipeline barriers, and query residency keeps $Q$ in L0A, avoiding per-block reloads. 
+The separate Stage~2 scoring operator uses cross-block software pipelining with two L0B and L0C buffers (Algorithm~\ref{alg:pipe}). Its prologue loads $K_0$ into L0B[0] and prefetches $K_1$ when $J\ge1$. Iteration $j$ waits for L0B[$j\bmod2$], loads $K_{j+1}$ into the other L0B buffer when $j<J$, prefetches $K_{j+2}$ only when $j{+}2\le J$, and from $j\ge2$ waits until V has read L0C[$j\bmod2$]. V folds block $j-1$ while M computes block $j$, and S writes block $j-1$'s scores after the launch.
+Directional events guard L0B and L0C hazards (KV from MTE3 to MTE1, 1M from MTE1 to M, M2B and M2V from M to MTE1 and V, V2M from V to M), and a drain consumes the last tile and retires pending events. Each wait consumes the pending signal from its producer. 
+This schedule reduces Stage~2 selection time by 28--34\% at 8K--16K with bit-identical results, whereas pipelining the attention kernel itself reduces its time by only 4.5--4.7\%, because the per-block serial chain caps the gain (\S\ref{sec:ablation}).
+
+\begin{algorithm}[tb]
+\caption{Cross-block Stage~2 scoring pipeline. M, V, S, and MTE are matrix, vector, scalar, and memory engines.}
+\label{alg:pipe}
+\scriptsize
+\begin{algorithmic}[1]
+\Require $Q$ in L0A, blocks $K_0,\dots,K_J$, double L1/L0B/L0C
+\Ensure per-block scores
+\State \textbf{prologue.} MTE3 loads $K_0$ to L1[0], set KV. Wait KV. MTE1 loads L0B[0], set 1M. If $J\ge1$, prefetch $K_1$ to L1[1], set KV
+\For{$j=0$ \textbf{to} $J$} \Comment{$b{=}j\bmod2$}
+  \State wait 1M
+  \State if $j<J$, if $j\ge1$ wait M2B, wait KV, MTE1 L1[$1{-}b$]$\to$L0B[$1{-}b$], set 1M. If $j{+}2\le J$, MTE3 $K_{j+2}\to$L1[$b$], set KV
+  \State if $j\ge2$, wait V2M \Comment{fold $j-2$}
+  \State if $j\ge1$, wait M2V, V folds L0C[$1{-}b$] into score $j-1$, set V2M
+  \State M computes $QK_j^{\top}\to$ L0C[$b$], set M2V. If $j<J$, set M2B
+  \State if $j\ge1$, S writes score $j-1$ after M launches
+\EndFor
+\State \textbf{drain.} If $J\ge1$, wait V2M. Wait M2V. V folds L0C[$J\bmod2$] into score $J$, set V2M. S writes score $J$. Wait V2M. If $J\ge1$, wait M2B
+\end{algorithmic}
+\end{algorithm}
+
+% 【第3段｜接口约束与tiling】head dim 128、长度128整数倍、Hq为Hkv整数倍；换模型只需host侧改RoPE/QK-RMSNorm；tiling按GQA比动态收缩只在g=7正确，固定tile行64与tile高128后三种g逐位一致。
+The operator requires head dimension 128, lengths divisible by 128, and integral query-to-KV head ratio for GQA/MQA~\cite{gqa,mqa}. For the evaluated models, adaptation otherwise needs only host-side RoPE scaling~\cite{rope} and QK-RMSNorm~\cite{qwen3}. Scaling tile rows by the query-to-KV group size $g{=}H_q/H_{kv}$ works for $g{=}7$ but fails for $g{=}4/5$, so we fix tile row count at 64 and tile height at 128, ensuring bit-identical block tables and scores across group sizes without kernel changes.
+
+% 【小节4.3｜decode：静态复用与摊销】decode不能每步重选，故prefill结束算一次块表并全程复用，另加滑窗；是否划算取决于请求级摊销。
+\subsection{Decode via Static Reuse and Amortization}
+\label{sec:decode}
+% 【第1段｜静态复用机制】每步重选等于读全量KV+选择开销；prefill结束算一次、decode全程复用并加滑窗。
+Decode cannot reuse the prefill selector online, since rescoring the entire KV cache every step incurs dense-bandwidth reads and selection overhead that may exceed savings. We compute block selection once at the end of prefill, compact selected KV blocks into contiguous buffers, and reuse them through decode. New tokens are appended after the compressed KV and attended directly, so each enters a sliding window of at most two 128-token blocks while earlier generated blocks leave the attended window. Decode performs no reselection or recompression. Widening the window to eight blocks adds only 0.3\,pp of coverage. Together, the reused block table and the two-block window cover 87--93\% of true attention mass.
+
+% 【第2段｜请求级回本】是否划算取决于请求级摊销：一次性压缩T_compress，回本步数N_be=T_compress/ΔT；应按输出长度分布而非batch决定。
+Decode sparsity is profitable only when the one-time block-selection and KV-compaction cost $T_{\mathrm{compress}}$ is amortized over sufficient generated tokens. The request-level break-even length is
+\begin{equation}
+N_{\mathrm{be}} = \frac{T_{\mathrm{compress}}}{\Delta T_{\mathrm{step}}},
+\label{eq:be}
+\end{equation}
+where $\Delta T_{\mathrm{step}}$ is the per-step saving. Whether decode sparsity pays therefore depends on the output-length distribution rather than the batch size alone, as we quantify in \S\ref{sec:decode-eval}.

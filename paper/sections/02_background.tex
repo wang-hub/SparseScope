@@ -1,0 +1,78 @@
+\section{Background and Motivation}
+\label{sec:bg}
+
+% 2.1
+\subsection{NPU Architecture and Execution Constraints}
+\label{sec:platform}
+
+An edge inference NPU comprises AI cores around a shared on-chip L2 and off-chip HBM. Within each core, a scalar unit issues control, a cube unit performs dense matrix multiplication, and a vector unit executes elementwise and reduction operations (Figure~\ref{fig:npu}). Data is staged from L2 through L1 into the cube's L0A/L0B buffers and L0C accumulator, results pass through the unified buffer for vector processing, and MTE3 writes them back. Each transfer and unit transition requires explicit instructions and synchronization, while the cube operates on fixed dense tiles (e.g., $16\times16$).
+
+This organization imposes three constraints. First, the cube has no sparse path. It consumes full tiles, and a zero tile still costs a full instruction, unlike a GPU tensor core's N:M sparse path~\cite{nmsparse}. Sparsity must therefore omit whole blocks. Second, movement and layout conversion are explicit operations. Third, work spans scalar, vector, memory, and cube units with explicit synchronization, and each operator launch pays a fixed overhead of about 76\,$\mu$s on the measured stack, making one launch per selected block impractical.
+
+% 图1
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{\input{figures/fig_npu}}
+\caption{Organization of one AI core in an inference NPU.}
+\label{fig:npu}
+\end{figure}
+
+The measurements in Figure~\ref{fig:cost} bear out each property. Retaining masked blocks in the vendor operator~\cite{cannpfa} leaves time unchanged (522.28 versus 522.27 ms/layer) because masked blocks still execute, and building the mask at runtime makes this path slower than dense. Only the block-skip kernel falls below dense attention, and one fused launch per layer is cheap (0.08 ms), 
+whereas one launch per selected block would need about 4.3$\times$103 launches per core and add 324 ms, nearly erasing the gain (Figure~\ref{fig:cost}(b)).
+
+% 图2
+\begin{figure*}[t]
+\centering
+\input{figures/fig_cost}
+\caption{Measured consequences of the execution constraints at 16K.}
+\label{fig:cost}
+\end{figure*}
+
+Prefill processes the prompt in large query blocks, so skipping attention blocks can reduce time to first token. Decode processes one token per step and is dominated by KV-cache reads, so its benefit depends on reusing a block table across steps and amortizing its construction.
+
+% 2.2
+\vspace{-0.2cm}
+\subsection{Software Sparse Attention Pipeline}
+\label{sec:pipeline}
+Every training-free sparse attention scheme shares one skeleton. It decides which KV blocks matter (\emph{score}), keeps a budget of them (\emph{select}), brings them to the compute unit (\emph{move}), and multiplies (\emph{compute}). Scoring can use pooled keys, centroids, or exact query--key reduction, selection can be fixed, thresholded, or top-$k$ per layer or head, movement can index in place or gather, and compute can be one fused kernel or per-block operators. Fixed patterns~\cite{longformer,bigbird} and KV eviction~\cite{h2o,snapkv,streamingllm} simplify the first two stages, whereas block-level dynamic selection~\cite{quest,minference,infllm,moba,xattention} and native sparse attention~\cite{nsa} retain them and must account for their cost.
+These stages are logical rather than a schedule, since movement overlaps computation, vector operations fuse, and one stage may absorb another, so cost is set by the executed path rather than the sum of four idealized times. \S\ref{sec:model} prices that path.
+
+% 2.3
+\vspace{-0.2cm}
+% \vspace{-10pt}
+\subsection{Deployment Constraints for Sparsity}
+\label{sec:motivation}
+
+% 图3
+\begin{figure}[t]
+\centering
+\input{figures/fig_motivation}
+\caption{16K TTFT decomposition on the NPU.}
+\label{fig:motivation}
+\end{figure}
+
+\subsubsection{Limited System-level Headroom}
+\label{sec:hwmismatch}
+A faster operator does not yield a proportional end-to-end gain, and the ceiling is set by attention's share of the request. In Figure~\ref{fig:motivation}, attention accounts for just over half of 16K TTFT, so even eliminating it leaves the end-to-end gain below the attention speedup. Our configuration keeps non-attention work unchanged, so the gap is the attention time that remains.
+
+Decode is bounded more tightly by amortization. Attention is a small share of a decode step, which caps end-to-end gain near unity unless a block table is reused across steps. A positive per-step saving must repay a one-time compression cost, so break-even output length is long at batch~1 and shrinks with batch size (Figure~\ref{fig:cost}(c), \S\ref{sec:decode-eval}).
+
+\subsubsection{Per-Block Execution Overheads}
+\label{sec:execmismatch}
+Execution is organized by block, and a block is not arithmetic-bound. At 16K a pure $128^3$ fp16 matrix multiply takes about 1\,$\mu$s, yet one selected block costs far more because six vector passes, two layout conversions, a row broadcast, and their serial synchronization dominate (Figure~\ref{fig:keypath}). Most of a selected block's cost is non-arithmetic.
+
+This is a property of the execution model rather than sparsity. A GPU hides much of this work through fused kernels and concurrent blocks, whereas on this NPU each step is explicit and stages of one selected block serialize. Porting a GPU strategy therefore need not help. Gather adds a bandwidth penalty and an extra launch, masking executes the same chain, and splitting across kernels pays the launch floor once per block.
+Selection faces the same constraint. A static window is cheap but misses many needle blocks, exact top-$k$ recovers that recall at high cost, and ported GPU-oriented selectors are dominated on both axes (\S\ref{sec:compare}). For evaluated selectors, scoring computation is not the bottleneck, while scoring quality decides whether a sparse path can be deployed.
+
+\subsubsection{Workload-dependent Quality Constraints}
+\label{sec:evalmismatch}
+A configuration that is fast enough still has to be accurate enough. Aggregate token accuracy hides larger losses on retrieval tasks that dense attention solves reliably, and metric choice can invert the verdict. On 14B, RULER token accuracy can drop while the log-probability gap is positive and PG-19 perplexity rises, and the 7B RULER multikey subtask exceeds tolerance at every measured density. Context and structure change the loss again, as multi-needle retrieval degrades and PG-19 perplexity does not return to dense within the measured range (\S\ref{sec:deployable}--\S\ref{sec:length}). Performance feasibility and quality loss are therefore separate properties.
+
+% 图4
+\begin{figure}[t]
+\centering
+\input{figures/fig_keypath}
+\vspace{-10pt}
+\caption{Execution-cost breakdown of a selected attention block at 16K.}
+\label{fig:keypath}
+\end{figure}

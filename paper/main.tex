@@ -1,0 +1,475 @@
+% 【文件说明】主文档：采用 ACM sigplan 双栏模板（A4、两栏、10pt/12pt、页码与超链接），正文依次引入引言、背景与动机、成本模型、系统、实验、相关工作、结论；参考文献不计入12页篇幅。
+\documentclass[sigplan,nonacm]{acmart}
+% \documentclass[sigplan,nonacm,balance=false]{acmart}
+% ---------- packages ----------
+% 【宏包】表格（booktabs/multirow/tabularx/makecell）、数学（amsmath）、绘图（tikz/pgfplots）、颜色、列表与微排版；balance 用于末页两栏均衡。
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{makecell}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,backgrounds,calc,patterns,decorations.pathreplacing,decorations.markings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{balance}
+
+% 【版式参数】去掉ACM引用块但保留页码；浮动体允许较满的页面（正文需精确填满12页），并收紧图表与公式的上下间距，避免正文被浮动体挤到第13页。
+\settopmatter{printacmref=false,printfolios=true}
+\setlength{\emergencystretch}{3em}
+\setlength{\headheight}{40pt}
+
+% ---------- dense, stable float placement ----------
+% 【浮动体放置】提高顶部/底部允许占比与浮动体密度上限，使宽表与双栏图能稳定落在预期页，减少跨页漂移。
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.55}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.80}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{4}
+
+% ---------- compact float and display spacing ----------
+\AtBeginDocument{%
+  \setlength{\textfloatsep}{4pt plus 1pt minus 1pt}%
+  \setlength{\floatsep}{3pt plus 1pt minus 1pt}%
+  \setlength{\intextsep}{4pt plus 1pt minus 1pt}%
+  \setlength{\abovecaptionskip}{2pt}%
+  \setlength{\belowcaptionskip}{0pt}%
+  \setlength{\abovedisplayskip}{4pt plus 1pt minus 1pt}%
+  \setlength{\belowdisplayskip}{4pt plus 1pt minus 1pt}%
+  \setlength{\abovedisplayshortskip}{2pt plus 1pt}%
+  \setlength{\belowdisplayshortskip}{2pt plus 1pt}%
+  % acmart resets some of these after AtBeginDocument; re-assert
+  \setlength{\textfloatsep}{4pt plus 1pt minus 1pt}%
+  \setlength{\floatsep}{3pt plus 1pt minus 1pt}%
+  \setlength{\intextsep}{4pt plus 1pt minus 1pt}%
+  \renewcommand{\arraystretch}{0.92}%
+}
+
+% ---------- palette ----------
+% 【配色】蓝（dense/中性）、橙（部署稀疏）、绿（可行域）、红（失效/负结果）、灰（辅助），同色系深浅两档用于柱形与填充；全部颜色在灰度打印下仍可通过明度区分。
+\definecolor{cBlue}{HTML}{2F5D8A}
+\definecolor{cBlueL}{HTML}{A8C4DE}
+\definecolor{cOrange}{HTML}{D1802F}
+\definecolor{cOrangeL}{HTML}{F0C89A}
+\definecolor{cGreen}{HTML}{4F7F52}
+\definecolor{cGreenL}{HTML}{B4CDB5}
+\definecolor{cRed}{HTML}{A63A3A}
+\definecolor{cRedL}{HTML}{DDA6A6}
+\definecolor{cGray}{HTML}{6E6E6E}
+\definecolor{cGrayL}{HTML}{D9D9D9}
+\definecolor{cCream}{HTML}{F5F1E8}
+
+% ---------- macros ----------
+% 【宏定义】系统名SparseScope；成本记号 Tdep/Tsp/Tden/Tsel/Tker。速度可行、精度可行与可部署三类集合一律用文字描述，不引入集合符号。
+\newcommand{\sys}{\textsc{SparseScope}}
+\newcommand{\Tdep}{T_{\mathrm{deployed}}}
+\newcommand{\Tsp}{T_{\mathrm{sparse}}}
+\newcommand{\Tden}{T_{\mathrm{dense}}}
+\newcommand{\Tsel}{T_{\mathrm{sel}}}
+\newcommand{\Tker}{T_{\mathrm{kernel}}}
+
+% 【标题间距】acmart 的章节标题前距带 plus 2pt 可伸长量，当某栏内容略短时 TeX 会把缺量全部灌进标题前距，造成标题上方出现一块空白；改为刚性间距，缺量留在栏底而不破坏标题位置。间距数值、字号与字体均与 acmart 原版一致，仅去掉可拉伸量；末尾同步 acmart 保存的原版引用，避免它在 \end{document} 处误判为擅自改版式。
+% \makeatletter
+% \renewcommand\section{\def\@toclevel{1}%
+%   \@startsection{section}{1}{\z@}%
+%   {-0.75\baselineskip}%
+%   {.25\baselineskip}%
+%   {\ACM@NRadjust\@secfont}}
+% \renewcommand\subsection{\def\@toclevel{2}%
+%   \@startsection{subsection}{2}{\z@}%
+%   {-0.75\baselineskip}%
+%   {.25\baselineskip}%
+%   {\ACM@NRadjust\@subsecfont}}
+% \let\ACM@origsection\section
+% \let\ACM@origsubsection\subsection
+% \makeatother
+\raggedbottom
+
+\begin{document}
+
+% 【标题与摘要】标题点明核心问题（稀疏在哪里才划算）与副题（无硬件稀疏NPU上软件稀疏注意力的成本模型与可盈利边界）。
+\title{Where Does Sparsity Pay?}
+% \subtitle{A Cost Model and Profitability Boundary for Software Sparse Attention on Sparse-Incapable NPUs}
+\subtitle{A Cost Model and Feasibility Analysis of Software Sparse Attention on Sparse-Incapable NPUs}
+
+% \author{Anonymous Author(s)}
+% \affiliation{%
+%   \institution{Institution}
+%   \country{}}
+% \renewcommand{\shortauthors}{Anonymous et al.}
+
+\begin{abstract}
+Software sparse attention is not automatically faster on an inference NPU, because selection, movement, and per-block execution can cost more than the skipped arithmetic saves. We present SparseScope, a cost-model-driven framework for sparse-incapable NPUs. Its cost model accounts for the four logical stages along the deployed path, combining measured selection cost with a calibrated per-block compute model, and drives a two-stage selector and a gather-free block-skipping kernel with one launch per layer. Calibrated at 16K, it predicts held-out 8K/32K kernel latencies to 12.1\% MAPE and places the prefill break-even density at 0.55. At density 0.204, SparseScope reaches $2.55\times$ attention and $1.53\times$ end-to-end TTFT speedup. Quality does not follow density alone. For a fixed model, length, and device, execution feasibility depends on density and on the balance between selection and per-block costs, while quality feasibility depends on task structure, metric, and selector. Their intersection can be empty even at high speedup. On 16K single-needle retrieval, speed and quality constraints intersect only in a narrow band under illustrative thresholds, whereas RULER multikey exceeds tolerance at every measured density and PG-19 perplexity does not return to dense within the measured range.
+\end{abstract}
+
+\keywords{sparse attention, edge NPU, cost modeling, block-level selection,
+% FlashAttention, 
+long-context inference
+% , performance characterization
+}
+
+\maketitle
+
+% 【正文结构】七章顺序即论证链：问题→背景与动机（NPU执行约束、稀疏四阶段设计空间、硬件/执行/评估三类失配）→成本模型→系统实现→实验验证（含部署检查清单）→相关工作→结论。讨论章已按要求取消，要点并入实验与结论。
+\input{sections/01_intro}
+\input{sections/02_background}
+\input{sections/04_model}
+\input{sections/05_system}
+\input{sections/06_eval}
+\input{sections/07_related}
+\input{sections/09_conclusion}
+
+% 【末页均衡】正文最后一页两栏均衡，避免右栏过短；若出现1pt级vbox溢出可临时注释此行。
+% \balance
+
+% 【参考文献】手工bibitem，共44条，按正文首次引用顺序排列；不计入12页正文篇幅。
+% 【字号】参考文献收紧到 \scriptsize，避免正文加图后末页只剩一条文献。
+\renewcommand{\bibfont}{\scriptsize}
+
+\begin{thebibliography}{99}
+
+\bibitem{bai2024longbench}
+Y. Bai, X. Lv, J. Zhang, H. Lyu, J. Tang, Z. Huang, Z. Du, X. Liu, A. Zeng, L. Hou, et al.
+LongBench: A Bilingual, Multitask Benchmark for Long Context Understanding.
+In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL), Volume 1: Long Papers, pp. 3119--3137, 2024.
+
+\bibitem{li2024retrieval}
+Z. Li, C. Li, M. Zhang, Q. Mei, and M. Bendersky.
+Retrieval Augmented Generation or Long-Context LLMs? A Comprehensive Study and Hybrid Approach.
+In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing: Industry Track, pp. 881--893, 2024.
+
+\bibitem{qi2024long2rag}
+Z. Qi, R. Xu, Z. Guo, C. Wang, H. Zhang, and W. Xu.
+LONG$^2$RAG: Evaluating Long-Context and Long-Form Retrieval-Augmented Generation with Key Point Recall.
+In Findings of the Association for Computational Linguistics: EMNLP 2024, pp. 4852--4872, 2024.
+
+\bibitem{li2025lara}
+K. Li, L. Zhang, Y. Jiang, P. Xie, F. Huang, S. Wang, and M. Cheng.
+LaRA: Benchmarking Retrieval-Augmented Generation and Long-Context LLMs---No Silver Bullet for LC or RAG Routing.
+In Proceedings of the 42nd International Conference on Machine Learning (ICML), Proceedings of Machine Learning Research, Vol. 267, pp. 36846--36867, 2025.
+
+\bibitem{longformer}
+I. Beltagy, M. E. Peters, and A. Cohan.
+Longformer: The Long-Document Transformer.
+arXiv:2004.05150, 2020.
+
+\bibitem{bigbird}
+M. Zaheer, G. Guruganesh, A. Dubey, J. Ainslie, C. Alberti, S. Ontanon, P. Pham, A. Ravula, Q. Wang, L. Yang, and A. A. Ahmed.
+Big Bird: Transformers for Longer Sequences.
+In Advances in Neural Information Processing Systems (NeurIPS), 2020.
+
+\bibitem{streamingllm}
+G. Xiao, Y. Tian, B. Chen, S. Han, and M. Lewis.
+Efficient Streaming Language Models with Attention Sinks.
+In International Conference on Learning Representations (ICLR), 2024.
+
+\bibitem{h2o}
+Z. Zhang, Y. Sheng, T. Zhou, T. Chen, L. Zheng, R. Cai, Z. Song, Y. Tian, C. R\'e, C. Barrett, Z. Wang, and B. Chen.
+H$_2$O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models.
+In Advances in Neural Information Processing Systems (NeurIPS), 2023.
+
+\bibitem{snapkv}
+Y. Li, Y. Huang, B. Yang, B. Venkitesh, A. Locatelli, H. Ye, T. Cai, P. Lewis, and D. Chen.
+SnapKV: LLM Knows What You Are Looking for Before Generation.
+In Advances in Neural Information Processing Systems (NeurIPS), 2024.
+
+\bibitem{quest}
+J. Tang, Y. Zhao, K. Zhu, G. Xiao, B. Kasikci, and S. Han.
+Quest: Query-Aware Sparsity for Efficient Long-Context LLM Inference.
+In Proceedings of the 41st International Conference on Machine Learning (ICML), Proceedings of Machine Learning Research, Vol. 235, pp. 47901--47911, 2024.
+
+\bibitem{minference}
+H. Jiang, Y. Li, C. Zhang, Q. Wu, X. Luo, S. Ahn, Z. Han, A. H. Abdi, D. Li, C.-Y. Lin, Y. Yang, and L. Qiu.
+MInference 1.0: Accelerating Pre-filling for Long-Context LLMs via Dynamic Sparse Attention.
+In Advances in Neural Information Processing Systems (NeurIPS), 2024.
+
+\bibitem{infllm}
+C. Xiao, P. Zhang, X. Han, G. Xiao, Y. Lin, Z. Zhang, Z. Liu, and M. Sun.
+InfLLM: Training-Free Long-Context Extrapolation for LLMs with an Efficient Context Memory.
+In Advances in Neural Information Processing Systems (NeurIPS), 2024.
+
+\bibitem{moba}
+E. Lu, Z. Jiang, J. Liu, et al.
+MoBA: Mixture of Block Attention for Long-Context LLMs.
+In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+
+\bibitem{xattention}
+R. Xu, G. Xiao, H. Huang, J. Guo, and S. Han.
+XAttention: Block Sparse Attention with Antidiagonal Scoring.
+In Proceedings of the 42nd International Conference on Machine Learning (ICML), Proceedings of Machine Learning Research, Vol. 267, pp. 69819--69831, 2025.
+
+\bibitem{nsa}
+J. Yuan, H. Gao, D. Dai, J. Luo, L. Zhao, Z. Zhang, Z. Xie, Y. X. Wei, L. Wang, Z. Xiao, Y. Wang, C. Ruan, M. Zhang, W. Liang, and W. Zeng.
+Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention.
+arXiv:2502.11089, 2025.
+
+\bibitem{nmsparse}
+A. Mishra, J. A. Latorre, J. Pool, D. Stosic, D. Stosic, G. Venkatesh, C. Yu, and P. Micikevicius.
+Accelerating Sparse Deep Neural Networks.
+arXiv:2104.08378, 2021.
+
+\bibitem{cannpfa}
+Huawei.
+Ascend CANN PromptFlashAttention Operator Documentation.
+CANN 8.5.0, 2026.
+
+\bibitem{fa}
+T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. R\'e.
+FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness.
+In Advances in Neural Information Processing Systems (NeurIPS), 2022.
+
+\bibitem{duoattention}
+G. Xiao, J. Tang, J. Zuo, J. Guo, S. Yang, H. Tang, Y. Fu, and S. Han.
+DuoAttention: Efficient Long-Context LLM Inference with Retrieval and Streaming Heads.
+In International Conference on Learning Representations (ICLR), 2025.
+
+\bibitem{gqa}
+J. Ainslie, J. Lee-Thorp, M. de Jong, Y. Zemlyanskiy, F. Lebr\'on, and S. Sanghai.
+GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints.
+In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing (EMNLP), pp. 4895--4901, 2023.
+
+\bibitem{mqa}
+N. Shazeer.
+Fast Transformer Decoding: One Write-Head is All You Need.
+arXiv:1911.02150, 2019.
+
+\bibitem{rope}
+J. Su, M. Ahmed, Y. Lu, S. Pan, W. Bo, and Y. Liu.
+RoFormer: Enhanced Transformer with Rotary Position Embedding.
+Neurocomputing, Vol. 568, Article 127063, 2024.
+
+\bibitem{qwen3}
+Qwen Team.
+Qwen3 Technical Report.
+arXiv:2505.09388, 2025.
+
+\bibitem{cann}
+Huawei.
+Compute Architecture for Neural Networks (CANN) 8.5.0 Documentation.
+2026.
+
+\bibitem{torchnpu}
+Ascend.
+torch\_npu: PyTorch Adapter for Ascend NPUs, Version 2.1.0.post18.
+2025.
+
+\bibitem{mindie}
+Huawei.
+MindIE: Mind Inference Engine Documentation.
+MindIE 2.3.0, 2026.
+
+\bibitem{qwen25}
+Qwen Team.
+Qwen2.5: A Party of Foundation Models.
+Technical blog post, September 2024.
+\url{https://qwenlm.github.io/blog/qwen2.5/}.
+
+\bibitem{deepseekr1}
+DeepSeek-AI, D. Guo, D. Yang, et al.
+DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning.
+arXiv:2501.12948, 2025.
+
+\bibitem{llama3}
+A. Grattafiori, et al.
+The Llama 3 Herd of Models.
+arXiv:2407.21783, 2024.
+
+\bibitem{niah}
+G. Kamradt.
+Needle in a Haystack: Pressure Testing LLMs.
+GitHub repository, 2023.
+\url{https://github.com/gkamradt/LLMTest_NeedleInAHaystack}.
+
+\bibitem{ruler}
+C.-P. Hsieh, S. Sun, S. Kriman, et al.
+RULER: What's the Real Context Size of Your Long-Context Language Models?
+arXiv:2404.06654, 2024.
+
+\bibitem{longbenchv2}
+Y. Bai, S. Tu, J. Zhang, H. Peng, X. Wang, X. Lv, S. Cao, J. Xu, L. Hou, Y. Dong, J. Tang, and J. Li.
+LongBench v2: Towards Deeper Understanding and Reasoning on Realistic Long-Context Multitasks.
+In Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (ACL), 2025.
+
+\bibitem{pg19}
+J. W. Rae, A. Potapenko, S. M. Jayakumar, and T. P. Lillicrap.
+Compressive Transformers for Long-Range Sequence Modelling.
+In International Conference on Learning Representations (ICLR), 2020.
+
+\bibitem{attsurvey}
+J. Zhang, R. Su, C. Liu, J. Wei, Z. Wang, et al.
+Efficient Attention Methods: Hardware-Efficient, Sparse, Compact, and Linear Attention.
+Preprint, 2025.
+\url{https://attention-survey.github.io}.
+
+\bibitem{shadownpu}
+W. Yin, D. Xu, M. Xu, G. Huang, and X. Liu.
+ShadowNPU: System and Algorithm Co-design for NPU-Centric On-Device LLM Inference.
+In Proceedings of the 24th Annual International Conference on Mobile Systems, Applications, and Services (MobiSys), pp. 294--308, 2026.
+
+\bibitem{deltallm}
+J. Qi, C. Gao, Z. Ren, and Q. Chen.
+DeltaLLM: A Training-Free Framework Exploiting Temporal Sparsity for Efficient Edge LLM Inference.
+IEEE Transactions on Circuits and Systems for Artificial Intelligence, to appear, 2026.
+arXiv:2507.19608.
+
+\bibitem{tilesparse}
+C. Wang, P. Zuo, Z. Chen, Q. Zhou, T.-Y. Ho, and M.-C. Yang.
+TileSparse: Arithmetic-Intensity-Aware Sparse Attention for Compute-Bound LLM Decoding.
+In Proceedings of the 43rd International Conference on Machine Learning (ICML), Proceedings of Machine Learning Research, Vol. 306, pp. 133159--133172, 2026.
+
+\bibitem{absparse}
+D. Liu, R. Wang, C. Chen, M. Gong, Y. Yuan, H. Zhao, Y. Feng, Q. Chen, and M. Guo.
+AB-Sparse: Sparse Attention with Adaptive Block Size for Accurate and Efficient Long-Context Inference.
+arXiv:2605.12110, 2026.
+
+\bibitem{ascendspmm}
+J. Wang, Y. Shao, S. Wang, Q. Ge, H. Li, and Y. Zhang.
+Ascend-SpMM: Accelerating Sparse Matrix-Dense Matrix Multiplication on Ascend NPUs.
+arXiv:2611.01936, 2026.
+
+\bibitem{kivi}
+Z. Liu, J. Yuan, H. Jin, S. Zhong, Z. Xu, V. Braverman, B. Chen, and X. Hu.
+KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache.
+In Proceedings of the 41st International Conference on Machine Learning (ICML), Proceedings of Machine Learning Research, Vol. 235, pp. 32332--32344, 2024.
+
+\bibitem{llamacpp}
+G. Gerganov.
+llama.cpp: LLM Inference in C/C++.
+GitHub repository, 2023.
+\url{https://github.com/ggml-org/llama.cpp}.
+
+\bibitem{mnn}
+X. Jiang, H. Wang, Y. Chen, et al.
+MNN: A Universal and Efficient Inference Engine.
+In Proceedings of Machine Learning and Systems (MLSys), 2020.
+
+\bibitem{powerinfer}
+Y. Song, Z. Mi, H. Xie, and H. Chen.
+PowerInfer: Fast Large Language Model Serving with a Consumer-Grade GPU.
+In Proceedings of the ACM SIGOPS 30th Symposium on Operating Systems Principles (SOSP), pp. 590--606, 2024.
+
+\bibitem{kinetics}
+R. Sadhukhan, Z. Chen, H. Zheng, Y. Zhou, E. Strubell, and B. Chen.
+Kinetics: Rethinking Test-Time Scaling Law.
+In Advances in Neural Information Processing Systems (NeurIPS), 2025.
+
+\end{thebibliography}
+
+
+% \begin{thebibliography}{35}
+% @inproceedings{bai2024longbench,
+%   title={Longbench: A bilingual, multitask benchmark for long context understanding},
+%   author={Bai, Yushi and Lv, Xin and Zhang, Jiajie and Lyu, Hongchang and Tang, Jiankai and Huang, Zhidian and Du, Zhengxiao and Liu, Xiao and Zeng, Aohan and Hou, Lei and others},
+%   booktitle={Proceedings of the 62nd annual meeting of the association for computational linguistics (volume 1: Long papers)},
+%   pages={3119--3137},
+%   year={2024}
+% }
+% @inproceedings{li2024retrieval,
+%   title={Retrieval augmented generation or long-context llms? a comprehensive study and hybrid approach},
+%   author={Li, Zhuowan and Li, Cheng and Zhang, Mingyang and Mei, Qiaozhu and Bendersky, Michael},
+%   booktitle={Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing: Industry Track},
+%   pages={881--893},
+%   year={2024}
+% }
+% @inproceedings{qi2024long2rag,
+%   title={Long2rag: Evaluating long-context \& long-form retrieval-augmented generation with key point recall},
+%   author={Qi, Zehan and Xu, Rongwu and Guo, Zhijiang and Wang, Cunxiang and Zhang, Hao and Xu, Wei},
+%   booktitle={Findings of the Association for Computational Linguistics: EMNLP 2024},
+%   pages={4852--4872},
+%   year={2024}
+% }
+% @article{li2025lara,
+%   title={LaRA: Benchmarking Retrieval-Augmented Generation and Long-Context LLMs--No Silver Bullet for LC or RAG Routing},
+%   author={Li, Kuan and Zhang, Liwen and Jiang, Yong and Xie, Pengjun and Huang, Fei and Wang, Shuai and Cheng, Minhao},
+%   journal={arXiv preprint arXiv:2502.09977},
+%   year={2025}
+% }
+% \bibitem{longformer} I. Beltagy, M. E. Peters, and A. Cohan. Longformer: The Long-Document Transformer. arXiv:2004.05150, 2020.
+
+% \bibitem{bigbird} M. Zaheer, G. Guruganesh, A. Dubey, et al. Big Bird: Transformers for Longer Sequences. NeurIPS 2020.
+
+% \bibitem{h2o} Z. Zhang, Y. Sheng, T. Zhou, et al. H2O: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models. NeurIPS 2023.
+
+% \bibitem{snapkv} Y. Li, Y. Huang, B. Yang, et al. SnapKV: LLM Knows What You Are Looking for Before Generation. NeurIPS 2024.
+
+% \bibitem{kivi} Z. Liu, J. Yuan, H. Jin, S. Zhong, Z. Xu, V. Braverman, B. Chen, and X. Hu. KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache. ICML 2024.
+
+% \bibitem{streamingllm} G. Xiao, Y. Tian, B. Chen, S. Han, and M. Lewis. Efficient Streaming Language Models with Attention Sinks. ICLR 2024.
+
+% \bibitem{quest} J. Tang, Y. Zhao, K. Zhu, et al. Quest: Query-Aware Sparsity for Efficient Long-Context LLM Inference. ICML 2024.
+
+% \bibitem{minference} H. Jiang, Y. Li, C. Zhang, et al. MInference 1.0: Accelerating Pre-filling for Long-Context LLMs via Dynamic Sparse Attention. NeurIPS 2024.
+
+% \bibitem{infllm} C. Han, Q. Wang, W. Xiong, et al. InfLLM: Training-Free Long-Context Extrapolation for LLMs with an Efficient Context Memory. NeurIPS 2024.
+
+% \bibitem{moba} E. Lu, Z. Jiang, J. Liu, et al. MoBA: Mixture of Block Attention for Long-Context LLMs. NeurIPS 2025.
+
+% \bibitem{xattention} R. Xu, G. Xiao, H. Huang, J. Guo, and S. Han. XAttention: Block Sparse Attention with Antidiagonal Scoring. ICML 2025.
+
+% \bibitem{duoattention} H. Wang, S. Wang, et al. DuoAttention: Efficient Long-Context LLM Inference with Retrieval and Streaming Heads. ICLR 2025.
+
+% \bibitem{nsa} DeepSeek-AI. Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention. arXiv:2502.11089, 2025.
+
+% \bibitem{cannpfa} Huawei. Ascend CANN PromptFlashAttention Operator Documentation, CANN 8.5.0, 2026.
+
+% \bibitem{mindie} Huawei. MindIE: Mind Inference Engine Documentation, MindIE 2.3.0, 2026.
+
+% \bibitem{fa} T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. R\'e. FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness. NeurIPS 2022.
+
+% \bibitem{gqa} J. Ainslie, J. Lee-Thorp, M. de Jong, Y. Zemlyanskiy, F. Lebr\'on, and S. Sanghai. GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints. EMNLP 2023.
+
+% \bibitem{mqa} N. Shazeer. Fast Transformer Decoding: One Write-Head is All You Need. arXiv:1911.02150, 2019.
+
+% \bibitem{rope} J. Su, M. Ahmed, Y. Lu, S. Pan, W. Bo, and Y. Liu. RoFormer: Enhanced Transformer with Rotary Position Embedding. Neurocomputing 2024.
+
+% \bibitem{qwen3} Qwen Team. Qwen3 Technical Report. arXiv:2505.09388, 2025.
+
+% \bibitem{qwen25} Qwen Team. Qwen2.5: A Party of Foundation Models. Blog post, September 2024. \texttt{https://qwenlm.github.io/blog/qwen2.5/}.
+
+% \bibitem{llama3} A. Grattafiori, et al. The Llama 3 Herd of Models. arXiv:2407.21783, 2024.
+
+% \bibitem{deepseekr1} DeepSeek-AI, D. Guo, D. Yang, et al. DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning. arXiv:2501.12948, 2025.
+
+% \bibitem{niah} G. Kamradt. Needle in a Haystack: Pressure Testing LLMs. GitHub repository, 2023. \texttt{https://github.com/gkamradt/LLMTest\_NeedleInAHaystack}.
+
+% \bibitem{ruler} C.-P. Hsieh, S. Sun, S. Kriman, et al. RULER: What's the Real Context Size of Your Long-Context Language Models? arXiv:2404.06654, 2024.
+
+% \bibitem{longbenchv2} Y. Bai, S. Tu, J. Zhang, et al. LongBench v2: Towards Deeper Understanding and Reasoning on Realistic Long-context Multitasks. arXiv:2412.15204, 2024.
+
+% \bibitem{pg19} J. W. Rae, A. Potapenko, S. M. Jayakumar, and T. P. Lillicrap. Compressive Transformers for Long-Range Sequence Modelling. ICLR 2020.
+
+% \bibitem{attsurvey} J. Zhang, R. Su, C. Liu, J. Wei, Z. Wang, et al. Efficient Attention Methods: Hardware-Efficient, Sparse, Compact, and Linear Attention. Preprint, 2025. \texttt{https://attention-survey.github.io}.
+
+% \bibitem{absparse} D. Liu, R. Wang, C. Chen, M. Gong, et al. AB-Sparse: Sparse Attention with Adaptive Block Size for Accurate and Efficient Long-Context Inference. arXiv:2605.12110, 2026.
+
+% \bibitem{shadownpu} W. Yin, D. Xu, et al. ShadowNPU: System and Algorithm Co-design for NPU-Centric On-Device LLM Inference. MobiSys 2026, pp. 294--308.
+
+% \bibitem{deltallm} J. Qi, J. Liu, C. Gao, Z. Ren, and Q. Chen. DeltaLLM: Delta-Key Sparse Attention for Edge LLMs. IEEE Transactions on Circuits and Systems for Artificial Intelligence, to appear, 2026. arXiv:2507.19608.
+
+% \bibitem{llamacpp} G. Gerganov. llama.cpp: LLM Inference in C/C++. GitHub repository, 2023.
+
+% \bibitem{mnn} X. Jiang, H. Wang, Y. Chen, et al. MNN: A Universal and Efficient Inference Engine. MLSys 2020.
+
+% \bibitem{powerinfer} Y. Song, Z. Mi, H. Xie, et al. PowerInfer: Fast Large Language Model Serving with a Consumer-grade GPU. SOSP 2024.
+
+% \bibitem{tilesparse} C. Wang, P. Zuo, Z. Chen, Q. Zhou, T.-Y. Ho, and M.-C. Yang. TileSparse: Arithmetic-Intensity-Aware Sparse Attention for Compute-Bound LLM Decoding. ICML 2026.
+
+% \bibitem{kinetics} R. Sadhukhan, Z. Chen, H. Zheng, Y. Zhou, E. Strubell, and B. Chen. Kinetics: Rethinking Test-Time Scaling Laws. NeurIPS 2025.
+
+% \bibitem{ascendspmm} J. Wang, Y. Shao, S. Wang, Q. Ge, H. Li, and Y. Zhang. Ascend-SpMM: Accelerating Sparse Matrix-Dense Matrix Multiplication on Ascend NPUs. arXiv:2611.01936, 2026.
+
+% \end{thebibliography}
+
+\end{document}
